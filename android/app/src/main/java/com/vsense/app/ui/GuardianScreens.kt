@@ -74,9 +74,10 @@ fun GuardianApp(onLogout: () -> Unit) {
     var selected by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf(false) }
     var map by remember { mutableStateOf(false) }
+    var online by remember(me.id) { mutableStateOf(true) }
     val refresh = rememberPullToRefreshState()
     val canRefresh = !profile && !map
-    LaunchedEffect(me.id) {
+    LaunchedEffect(me.id, Mailbox.active?.scope) {
         if (!GuardianSyncService.start(ctx)) {
             Toast.makeText(ctx, "Background inbox sync could not start. Pull down to refresh.", Toast.LENGTH_LONG).show()
         }
@@ -93,13 +94,15 @@ fun GuardianApp(onLogout: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selected != null || profile) IconButton(onClick = { selected = null; profile = false; map = false }) { Icon(Icons.Filled.ArrowBack, "Return to guardian profiles") }
             Logo(23); Spacer(Modifier.weight(1f))
-            if (canRefresh) IconButton(onClick = { refresh.startRefresh() }, enabled = !refresh.isRefreshing) {
+            TextButton(onClick = { online = !online; profile = false; selected = null }) { Text(if (online) "Demo circle" else "Online inbox") }
+            if (canRefresh && !online) IconButton(onClick = { refresh.startRefresh() }, enabled = !refresh.isRefreshing) {
                 Icon(Icons.Filled.Refresh, "Refresh guardian inbox")
             }
             IconButton(onClick = { profile = !profile; selected = null }) { Icon(Icons.Filled.Settings, "Guardian account settings") }
         }
         when {
             profile -> GuardianProfile(onLogout)
+            online -> MailboxScreen(me, Modifier.weight(1f))
             selected == null -> Box(Modifier.weight(1f).nestedScroll(refresh.nestedScrollConnection)) {
                 GuardianHome(me.id) { selected = it; map = false }
                 PullToRefreshContainer(refresh, Modifier.align(Alignment.TopCenter))

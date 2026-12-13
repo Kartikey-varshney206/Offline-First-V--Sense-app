@@ -12,6 +12,7 @@ __pycache__/
 *.py[cod]
 artifacts/
 hub/state/
+backend/state/
 .env
 .env.*
 !.env.example

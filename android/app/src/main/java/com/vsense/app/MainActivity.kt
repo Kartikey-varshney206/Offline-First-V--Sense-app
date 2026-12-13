@@ -27,10 +27,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
+        Mailbox.init(this)
         Tts.init(this)
         setContent {
             VSenseTheme {
                 val user = Store.currentUser
+                LaunchedEffect(user?.id) {
+                    Mailbox.activate(user?.id)
+                    Mailbox.active?.let {
+                        Mailbox.schedule(this@MainActivity, it.profile)
+                        Mailbox.spur(this@MainActivity, it.profile)
+                    }
+                }
                 Box(Modifier.fillMaxSize().background(VC.bg).statusBarsPadding().navigationBarsPadding()) {
                     when {
                         user == null -> LoginScreen()

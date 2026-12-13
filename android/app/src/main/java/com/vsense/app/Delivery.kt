@@ -204,6 +204,17 @@ object Delivery {
         Store.updateAlertStatus(alert.id, "FAILED_RETRIES")
     }
     suspend fun refreshGuardian(guardianId: String): Boolean = inboxLock.withLock {
+        if (Store.currentUser?.id != guardianId) return@withLock false
+        Mailbox.readSession(guardianId)?.let { session ->
+            return@withLock try {
+                Mailbox.sync(Store.appContext, session)
+                true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                false
+            }
+        }
         val relay = Store.relayUrl
         if (relay.isBlank() || Store.currentUser?.id != guardianId) return@withLock false
         // Relay inbox is bounded. Read it in full so equal timestamps, clock skew, and
@@ -216,7 +227,9 @@ object Delivery {
     }
 
     fun startGuardianRuntime(ctx: Context, guardianId: String) {
-        NearbyLink.startGuardian(ctx, guardianId); polling?.cancel()
+        if (Mailbox.readSession(guardianId) == null) NearbyLink.startGuardian(ctx, guardianId)
+        else NearbyLink.stopGuardian(ctx)
+        polling?.cancel()
         polling = scope.launch {
             while (isActive && Store.currentUser?.id == guardianId) {
                 val connected = refreshGuardian(guardianId)

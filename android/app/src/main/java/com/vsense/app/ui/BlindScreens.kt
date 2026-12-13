@@ -70,7 +70,7 @@ fun BlindApp(onLogout: () -> Unit) {
                 Text("Your settings", fontSize = 28.sp, fontWeight = FontWeight.Light)
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Preferences", "Guardians", "Memory", "Contacts").forEachIndexed { i, label -> Pill(label, page == i) { page = i } }
+                listOf("Preferences", "Guardians", "Memory", "Contacts", "Online guardians").forEachIndexed { i, label -> Pill(label, page == i) { page = i } }
             }
             Box(Modifier.weight(1f)) {
                 when (page) {
@@ -89,7 +89,8 @@ fun BlindApp(onLogout: () -> Unit) {
                     }
                     1 -> BlindGuardians()
                     2 -> MemoryPanel()
-                    else -> BlindProfile(onLogout)
+                    3 -> BlindProfile(onLogout)
+                    else -> Store.currentUser?.let { MailboxScreen(it, Modifier.fillMaxSize()) }
                 }
             }
         }
@@ -173,6 +174,12 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
     val hub = Store.hubConfig
     val relay = Store.relayUrl
     val guardians = Store.linksOfBlind(Store.currentUser?.id.orEmpty()).map { it.guardianId }.distinct()
+    val onlineMailbox = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
+    val onlineIndexFlow = remember(onlineMailbox?.scope) {
+        onlineMailbox?.let { Mailbox.db.mailbox().observeIndex(it.scope) } ?: kotlinx.coroutines.flow.flowOf(null)
+    }
+    val onlineIndex by onlineIndexFlow.collectAsState(initial = null)
+    val onlineCount = remember(onlineIndex?.links) { Mailbox.links(onlineIndex?.links ?: "[]").size }
     val hubBadge by produceState("Checking Hub" to VC.orange, hub, Store.offlineOnly, Store.forceHubOff) {
         val offline = Store.offlineOnly
         if (hub == null || Store.forceHubOff) {
@@ -192,7 +199,12 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
             delay(10000)
         }
     }
-    val guardianBadge by produceState("Checking guardians" to VC.orange, relay, guardians) {
+    val guardianBadge by produceState("Checking guardians" to VC.orange, relay, guardians, onlineMailbox?.scope, onlineCount) {
+        if (onlineMailbox != null) {
+            value = if (onlineCount == 0) "No online guardians linked" to VC.orange else
+                "Guardian mailbox · $onlineCount linked" to VC.ok
+            return@produceState
+        }
         if (guardians.isEmpty() || relay.isBlank()) {
             value = if (guardians.isEmpty()) "No linked guardians" to VC.danger else "Guardian relay not set" to VC.danger
             return@produceState

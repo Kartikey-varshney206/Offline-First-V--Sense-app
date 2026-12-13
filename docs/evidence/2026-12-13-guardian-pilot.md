@@ -1,0 +1,15 @@
+# Guardian Wi-Fi pilot evidence · 13 December 2026
+
+Build `0.5.0-online-pilot` uses application ID `com.vsense.app.pilot`. APK SHA-256 `9907b10faa99eafa9223f30b672e6c06e48e694b4e9fed460d626a06bc910ffa`. The laptop mailbox runs on private Wi-Fi with pinned HTTPS and PostgreSQL 16. PostgreSQL listens on laptop loopback. The earlier SQLite file was empty at cutover.
+
+| Check | Result |
+| --- | --- |
+| Android and backend suites | The Gradle wrapper built the app and instrumentation APKs and passed 62 JVM tests. Python passed 39 Hub/backend tests including SQLite and PostgreSQL mailbox variants. The PostgreSQL hosted CI job is configured. |
+| Verified install | The Motorola Edge 50 Pro and Nokia 5.4 installations both matched the build SHA-256 when read back over ADB. |
+| Android integration | First, two synthetic accounts on the Motorola exercised sender UI state and Guardian receipts across a service restart. Then the Motorola sent one synthetic message and one SOS over Wi-Fi and pinned HTTPS to the Nokia. The Nokia signed in after the mailbox restarted and acknowledged both items. The sender account retrieved both receipts over HTTPS. The handset test sessions were revoked. Each run used an isolated PostgreSQL schema. |
+| Backend authorization | The intended Guardian alone could accept the invitation and read the alert or snapshot. Revocation blocked further access. Duplicate submission kept one item. Recipient consent controlled attached location. The SOS text remained available after an invalid snapshot upload. |
+| Interrupted-run timing | On separate phones, server acceptance to device receipt was 33,080 ms for the message and 33,188 ms for the SOS. Receipt to acknowledgement took 680 ms and 222 ms respectively. These measurements include a process restart, the Nokia APK installation and Guardian sign-in. Sample size is one of each kind. Sender clock skew was about one second, so only service timestamps were compared. |
+| SOS cancellation and first timing trial | The Motorola canceled the assistant's SOS countdown and the outbox stayed empty. With the service running continuously, the Motorola sent six synthetic messages and six synthetic SOS alerts to the Nokia with zero lost or duplicate items. Server-acceptance-to-device-receipt p50/p95 was 2,459/3,628 ms for messages and 1,254/6,630 ms for SOS. The SOS result exceeded the proposed five-second lab goal even on the narrower server-acceptance interval. |
+| Timing trial with Guardian signed in before sending | Eight messages and eight SOS alerts arrived with zero lost or duplicate items. Server-acceptance-to-device-receipt p50/p95 was 1,561/3,677 ms for messages and 2,464/3,376 ms for SOS. Both timing trials use nearest-rank percentiles. The benchmark excludes countdown-to-server time and the sample size does not establish a delivery guarantee. |
+
+Android notification lifecycle and TalkBack walkthrough still require checks. The foreground Guardian service and Android deferred work are implemented for this pilot. Managed push and public internet hosting remain outside the verified laptop Wi-Fi pilot.

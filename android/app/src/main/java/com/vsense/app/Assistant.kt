@@ -35,6 +35,7 @@ object Assistant {
     private var restart: Job? = null
     private var sos: Job? = null
     private var inference: Job? = null
+    private var pendingMailboxTargets: Set<String>? = null
     private var followUntil = 0L
     private var errors = 0
     private var epoch = 0L
@@ -47,6 +48,7 @@ object Assistant {
     }
     fun reset(ctx: Context) {
         epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); pending = null
+        pendingMailboxTargets = null
         sceneRequestRunning = false; canReplayScene = false; lastSceneAnswer = null
         sosCountdown = 0; transcript = ""; reply = "Say Hey Rubix or Hey V-Sense."; mode = ""; settingsRequested = false
         Tts.stop()
@@ -218,6 +220,22 @@ object Assistant {
         }
         when (val intent = parser().parse(clean)) {
             is NotifyGuardianIntent -> {
+                val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
+                if (account != null) {
+                    scope.launch {
+                        val available = Mailbox.linked(account)
+                        if (Store.currentUser?.id != account.profile || pending != null) return@launch
+                        if (available.isEmpty()) say("No online guardians are linked. Open Online guardians in settings.")
+                        else {
+                            pendingMailboxTargets = available.map { it.id }.toSet()
+                            pending = intent
+                            say("Send to ${available.joinToString { it.name }}: ${intent.message}. Yes or cancel?")
+                            waitForFollowUp(ctx)
+                        }
+                    }
+                    return
+                }
+                pendingMailboxTargets = null
                 val count = Delivery.recipients(Store.currentUser?.id ?: "").size
                 if (count == 0) say("No guardian is allowed to receive messages. Check guardian settings.") else {
                     pending = intent; say("Send to $count guardians: ${intent.message}. Yes or cancel?"); waitForFollowUp(ctx)
@@ -250,7 +268,18 @@ object Assistant {
     }
     private fun execute(ctx: Context, action: VoiceIntent) {
         when (action) {
-            is NotifyGuardianIntent -> { Delivery.send(ctx, "MESSAGE", action.message, false); say("Message queued. Delivery status is in your guardian activity.") }
+            is NotifyGuardianIntent -> {
+                val targets = pendingMailboxTargets
+                pendingMailboxTargets = null
+                if (targets != null) {
+                    val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
+                    if (account == null) say("Online mailbox is signed out. Message was not sent.")
+                    else scope.launch { queueOnline(ctx, account, "MESSAGE", action.message, targets) }
+                } else {
+                    Delivery.send(ctx, "MESSAGE", action.message, false)
+                    say("Message queued. Delivery status is in your guardian activity.")
+                }
+            }
             is WhatsAppIntent -> say(WhatsApp.open(ctx, action.contact, action.message))
             else -> Unit
         }
@@ -262,12 +291,29 @@ object Assistant {
             say("Emergency in five seconds. Say cancel to stop.")
             for (i in 5 downTo 1) { sosCountdown = i; delay(1000) }
             sosCountdown = 0; Haptics.buzz(ctx, 300)
-            Delivery.send(ctx, "SOS", "Emergency alert from ${Store.currentUser?.name}", true)
-            say("Emergency queued. Delivery depends on a connection to your guardians.")
+            val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
+            if (account != null) queueOnline(ctx, account, "SOS", "Emergency alert from ${account.name}")
+            else {
+                Delivery.send(ctx, "SOS", "Emergency alert from ${Store.currentUser?.name}", true)
+                say("Emergency queued. Delivery depends on a connection to your guardians.")
+            }
         }
         if (wakeOn) wakeLoop(ctx)
     }
     fun cancelSos() { if (sos?.isActive == true) { sos?.cancel(); sosCountdown = 0; say("Emergency cancelled.") } }
+
+    private suspend fun queueOnline(ctx: Context, session: MailboxSession, kind: String, text: String, only: Set<String>? = null) {
+        try {
+            val queued = Mailbox.enqueue(ctx, session, kind, text, only)
+            if (Store.currentUser?.id == session.profile) say(if (queued == 0) "No online guardian is linked. Nothing was sent."
+                else if (kind == "SOS") "Emergency queued. Check Online guardians for delivery status."
+                else "Message queued. Check Online guardians for delivery status.")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (Store.currentUser?.id == session.profile) say("Could not queue the alert. ${Mailbox.userError(error)}")
+        }
+    }
     fun cancelScene(ctx: Context) {
         if (!sceneRequestRunning) return
         inference?.cancel()

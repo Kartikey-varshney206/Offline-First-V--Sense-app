@@ -165,7 +165,7 @@ object HubClient {
         }
     }
 
-    private fun pinnedSocketFactory(pin: String): SSLSocketFactory {
+    internal fun pinnedSocketFactory(pin: String): SSLSocketFactory {
         val trustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()

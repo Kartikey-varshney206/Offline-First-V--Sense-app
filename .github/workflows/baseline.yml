@@ -54,3 +54,27 @@ jobs:
           cache-dependency-path: hub/dashboard/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+
+  guardian-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: vsense_test
+          POSTGRES_USER: vsense
+          POSTGRES_PASSWORD: ci-database-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vsense -d vsense_test"
+          --health-interval 3s --health-timeout 3s --health-retries 10
+    env:
+      VSENSE_TEST_POSTGRES_URL: postgresql://vsense:ci-database-only@127.0.0.1:5432/vsense_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -c hub/requirements-windows.lock -r backend/requirements-postgres.txt fastapi httpx Pillow pytest
+      - run: python -m pytest backend/tests/test_mailbox.py -q

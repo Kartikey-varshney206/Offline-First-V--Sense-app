@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.kapt")
 }
 
 android {
@@ -11,8 +12,8 @@ android {
         applicationId = "com.vsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.4.1-demo"
+        versionCode = 7
+        versionName = "0.5.0-online-pilot"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -82,6 +83,9 @@ dependencies {
 
     // Encrypted storage for API keys
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.room:room-ktx:2.6.1")
+    kapt("androidx.room:room-compiler:2.6.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
