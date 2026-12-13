@@ -295,7 +295,8 @@ object Assistant {
         sceneRequestRunning = scene
         inference = scope.launch {
             val out = withContext(Dispatchers.IO) { Orchestrator.run(ctx, slot, if (scene) PromptPolicy.SCENE else prompt, frame?.jpeg) {
-                if (useImage && slot != "ocr") SpatialMemory.all().filter { System.currentTimeMillis() - it.time < 3000 }.take(4)
+                if (scene) frame?.phoneDetectionSummary
+                else if (useImage && slot != "ocr") SpatialMemory.all().filter { System.currentTimeMillis() - it.time < 3000 }.take(4)
                     .takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "On-phone objects: ") { "${it.label} ${it.zone}" } else null
             } }
             sceneRequestRunning = false

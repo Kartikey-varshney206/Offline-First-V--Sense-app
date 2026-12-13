@@ -78,7 +78,7 @@ object Orchestrator {
         fun budgetLeft() = (System.nanoTime() - started) / 1_000_000 < 25000
         if (!Store.forceHubOff && Store.hubConfig != null) {
             val r = HubClient.infer(slot, prompt, jpeg, Store.offlineOnly)
-            if (r.ok) return done(Outcome(Where.HUB, r.text, "Paired Hub capability replied (${r.source})."), slot)
+            if (r.ok) return done(pairedHubOutcome(slot, r, local), slot)
             tried.add("Paired Hub: ${r.detail}")
         }
         // Only the paired Hub can process a camera image off the phone.
@@ -98,6 +98,15 @@ object Orchestrator {
         return done(if (fallback != null) Outcome(Where.LOCAL, fallback, "Limited local fallback. ${tried.joinToString("; ")}")
             else Outcome(Where.NONE, "", "No configured processor succeeded. ${tried.joinToString("; ")}"), slot)
     }
+
+    internal fun pairedHubOutcome(task: String, result: HubClient.InferenceOutcome, local: () -> String?): Outcome {
+        if (task == "scene_description" && result.source == "LOCAL_HUB" && result.emptyDetections) {
+            local()?.let { return Outcome(Where.LOCAL, it, "The phone detected objects in the frame sent to the Hub.") }
+            return Outcome(Where.HUB, "Laptop Hub: ${result.text}", "The Hub detector found no objects in the submitted frame.")
+        }
+        return Outcome(Where.HUB, result.text, "Paired Hub capability replied (${result.source}).")
+    }
+
     private fun done(out: Outcome, slot: String): Outcome {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             Store.aiLog.add(0, "${Store.fmt(System.currentTimeMillis())} [$slot] ${out.where}: ${out.detail.take(160)}")

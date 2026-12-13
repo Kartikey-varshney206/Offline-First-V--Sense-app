@@ -14,3 +14,5 @@ The pilot connects Android to the laptop Hub over ordinary Wi-Fi. A paired devic
 Live camera capture, the physical Rubix microphone command, a TalkBack walkthrough, cancellation during network activity, and OCR/VQA/chat from Android remain unverified. The provider checks for OCR/VQA/chat used the Hub API.
 
 The synthetic test transfers the old Hub's Windows-encrypted NVIDIA credential to the new Hub's ignored runtime database. The reference database was queried read-only. Provider credentials, images and responses are excluded from the evidence record. The Hub is returned to Offline-only and synthetic device registrations are revoked at the end of a run.
+
+During the manual pilot, a spoken scene command reached the Hub in Offline-only mode. The laptop detector returned an empty result while the Android overlay showed objects. The fallback now uses the phone detections associated with the exact submitted frame when available. The Android build and 62 JVM tests passed, including the empty-Hub fallback and preservation of successful Hub answers. Corrected APK SHA-256 `667a2edce819b42bfba54a6055e6f1ab981edf290e331c7367593b8d9a39a34b`.

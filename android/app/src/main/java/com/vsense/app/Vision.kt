@@ -197,15 +197,17 @@ object SpatialAudio {
 
 /** Only the latest small JPEG lives in RAM, cleared on logout. No continuous image upload. */
 object FrameKeeper {
-    data class Frame(val jpeg: ByteArray, val time: Long, val tooDark: Boolean)
+    data class Frame(val jpeg: ByteArray, val time: Long, val tooDark: Boolean, val phoneDetectionSummary: String?)
 
     @Volatile private var latest: Frame? = null
     val time: Long get() = latest?.time ?: 0L
 
-    fun offer(bmp: Bitmap) {
-        val capturedAt = System.currentTimeMillis()
+    fun offer(bmp: Bitmap, detections: List<Det> = emptyList(), capturedAt: Long = System.currentTimeMillis()) {
         val jpeg = compress(bmp)
-        latest = Frame(jpeg, capturedAt, isVeryDark(bmp))
+        val objects = detections.map { "${it.label} ${it.zone}" }.distinct().take(4)
+        val summary = objects.takeIf { it.isNotEmpty() }
+            ?.joinToString(", ", prefix = "Phone detection only. I detected ", postfix = ".")
+        latest = Frame(jpeg, capturedAt, isVeryDark(bmp), summary)
     }
 
     fun recent(maxAgeMs: Long): Frame? = latest?.takeIf {

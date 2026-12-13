@@ -270,8 +270,11 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
                                                 val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
                                                 if (rotated !== bmp) bmp.recycle(); bmp = rotated
                                             }
-                                            if (now - lastFrame >= 800) { lastFrame = now; FrameKeeper.offer(bmp) }
                                             val found = Detector.detect(c, bmp)
+                                            if (alive.get() && now - lastFrame >= 800) {
+                                                lastFrame = now
+                                                FrameKeeper.offer(bmp, found, now)
+                                            }
                                             val aspect = bmp.width.toFloat() / bmp.height
                                             SpatialMemory.update(found, now)
                                             bmp.recycle()

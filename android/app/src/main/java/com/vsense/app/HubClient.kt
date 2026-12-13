@@ -25,7 +25,10 @@ import javax.net.ssl.X509TrustManager
 object HubClient {
     data class PairOutcome(val ok: Boolean, val detail: String)
     data class CapabilitiesOutcome(val ok: Boolean, val snapshot: HubSnapshot?, val detail: String)
-    data class InferenceOutcome(val ok: Boolean, val text: String, val source: String, val detail: String)
+    data class InferenceOutcome(
+        val ok: Boolean, val text: String, val source: String, val detail: String,
+        val emptyDetections: Boolean = false,
+    )
 
     private data class Response(val code: Int, val body: String)
     private const val MAX_RESPONSE_BYTES = 1_048_576
@@ -107,7 +110,10 @@ object HubClient {
                 val text = result.optString("text").trim()
                 val source = result.optString("source", capability.source)
                 val detail = result.optString("detail", if (ok) "Hub capability replied." else "Hub capability failed.")
-                if (ok && text.isNotBlank()) InferenceOutcome(true, text, source, detail)
+                if (ok && text.isNotBlank()) {
+                    val emptyDetections = source == "LOCAL_HUB" && result.optJSONArray("detections")?.length() == 0
+                    InferenceOutcome(true, text, source, detail, emptyDetections)
+                }
                 else InferenceOutcome(false, "", source, detail)
             }
         } catch (e: Exception) {
