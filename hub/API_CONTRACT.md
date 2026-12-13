@@ -1,0 +1,21 @@
+# V-Sense laptop Hub prototype contract
+
+Plain-local companion in `hub/`. No managed hosting, code sync, startup registration or permanent radio/firewall changes. Preserve Android data. Hub-first per-capability routing; both online and offline supported, Offline-only default. Offline prohibits provider calls even when internet physically exists. Online mode permits cloud via Hub and future authorized backend fallback; no keys returned to phone.
+
+## Admin, loopback only
+
+Chrome `http://127.0.0.1:8765`. FastAPI serves built React files locally, no CDN/external fonts/analytics. `POST /admin/login` JSON `{password}` creates HttpOnly SameSite=Strict cookie, response `{csrf}`. Bootstrap password written locally under `hub/state/admin-password.txt` once (never read/log it in agent output). Admin fetches use credentials same-origin; mutations supply `X-CSRF-Token`. Login has origin/host checks and bounded failures. `POST /admin/logout`. All endpoints below require admin session.
+
+`GET /admin/state` => `{policy:'OFFLINE_ONLY'|'AUTO', health:{status,hostname,uptime_s,platform,cpu_count,ram_total_mb,ram_available_mb}, models:[], devices:[], logs:[], network:{device_port:8766,certificate_sha256,addresses:[],wifi_direct:'NOT_TESTED',bluetooth:'NOT_IMPLEMENTED'}, capabilities:[]}`. No simulated telemetry/keys/private prompts. `PUT /admin/policy` JSON `{policy}`. AUTO permits online; never probes external internet in OFFLINE_ONLY.
+
+Model fields `{id,name,provider,base_url,runtime,accepts_images,tasks:[],status:'UNTESTED'|'READY'|'FAILED',active,version,detail,last_test,has_key,file_name}`. provider `local|nvidia|gemini|xai|custom`. runtime `tflite_yolo|openai_chat|xai_responses`. `POST /admin/models` JSON `{name,provider,base_url,runtime,accepts_images,tasks,key?,reuse_model_id?}` creates one record/credential reference. `PATCH /admin/models/{id}` changes `{tasks?,active?}` (only READY activation). `DELETE /admin/models/{id}` reference-aware credential cleanup. `POST /admin/models/{id}/test` explicit real validation; cloud test blocked in OFFLINE_ONLY; returns model. `POST /admin/models/upload` multipart `file`, `name`, `tasks` JSON string (no cloud keys); accepts validated compatible TFLite YOLO files only in first prototype. Built-in existing YOLOv8n registered inactive/unvalidated until test. No uploaded executable scripts/pickle.
+
+Task IDs `general_chat,scene_description,vqa,ocr,object_detection`. Runtime TFLite YOLO supports object_detection and detection-only scene summaries; not arbitrary VQA/OCR/chat. Vision cloud tests must actually submit a tiny image. `POST /admin/inference` JSON `{task,prompt?,image_b64?}` returns `{ok,text,source,model_id?,detail,detections?,elapsed_ms}`. image max1MB decoded JPEG/PNG, logs task/timing/outcome only. Upload max20MB.
+
+`POST /admin/pairing` JSON `{name?}` => `{invitation,certificate_sha256,expires_in:120,addresses:[],port:8766}`. One-use high-entropy invitation; show copy fields/QR optional no mandatory package. `DELETE /admin/devices/{id}` revokes immediately. Pairing credential only returned to authorized pairing request once, not subsequent state.
+
+## Device API, separate pinned TLS listener
+
+`GET /health` public minimal `{status:'ok',protocol:1,policy}`. `POST /api/v1/pair` JSON `{invitation,name}` => `{device_id,token,policy}`. Admin physically creates invitation; one-use120s. Client pins SHA256 server certificate from laptop before sending invitation (no trust-all fallback). Bearer token stored encrypted on phone; server stores hash. `GET /api/v1/capabilities` authenticated => `{policy,capabilities:[{task,source:'LOCAL_HUB'|'CLOUD_VIA_HUB',model_id}],protocol:1}`. `POST /api/v1/inference` same payload/result as admin, plus `offline_only:boolean` prevents cloud dispatch even if Hub AUTO. Device auth, rate/size/concurrency/deadline limits. Device API exposes no admin routes, provider secrets, logs or other devices. Request image RAM-only, no retention.
+
+First launch loopback only; explicit `--device-host <private laptop IPv4>` enables local access after selecting network. Wi-Fi Direct native bridge separately hardware-validated, no internet sharing. LAN/USB loopback tests must not be called Wi-Fi Direct. Bluetooth is pending unless actually implemented/tested.

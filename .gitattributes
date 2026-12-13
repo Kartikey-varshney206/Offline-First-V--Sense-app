@@ -1,0 +1,4 @@
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf
+# The embedded wake manifest verifies exact model and text bytes.
+android/app/src/main/assets/wake/** -text whitespace=cr-at-eol

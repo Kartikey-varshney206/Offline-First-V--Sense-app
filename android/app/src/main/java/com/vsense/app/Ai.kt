@@ -1,0 +1,108 @@
+package com.vsense.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Provider-specific encrypted credentials; HTTPS on internet endpoints, no redirect/key forwarding. */
+object AiClient {
+    const val DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
+    data class Result(val ok: Boolean, val text: String)
+    private fun post(base: String, key: String, body: JSONObject, timeoutMs: Int): Result {
+        var connection: HttpURLConnection? = null
+        return try {
+            val normalized = ProviderConfig.normalize(base)
+            val c = URL("$normalized/chat/completions").openConnection() as HttpURLConnection; connection = c
+            c.instanceFollowRedirects = false; c.requestMethod = "POST"; c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            if (key.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $key")
+            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            val txt = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { reader ->
+                val buffer = CharArray(1_048_576); var total = 0
+                while (total < buffer.size) { val n = reader.read(buffer, total, buffer.size - total); if (n < 0) break; total += n }
+                String(buffer, 0, total)
+            } ?: ""
+            if (code !in 200..299) Result(false, "HTTP $code: ${txt.take(240)}") else {
+                val content = JSONObject(txt).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "").trim()
+                if (content.isBlank()) Result(false, "Provider returned no text; this model may require a different API or token budget.") else Result(true, content)
+            }
+        } catch (e: Exception) { Result(false, "${e.javaClass.simpleName}: ${(e.message ?: "request failed").take(160)}") }
+        finally { connection?.disconnect() }
+    }
+    fun test(e: ModelEntry, key: String): Result {
+        val jpeg = if (e.acceptsImages) {
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }
+            val data = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 75, it); it.toByteArray() }; bitmap.recycle(); data
+        } else null
+        return ask(e, key, if (jpeg == null) "Reply with the word ok." else "What single color is this image? Reply in one word.", jpeg, 15000)
+    }
+    fun ask(e: ModelEntry, key: String, prompt: String, jpeg: ByteArray?, timeoutMs: Int = 12000): Result {
+        if (Store.offlineOnly) return Result(false, "Offline-only blocks legacy provider calls, including model tests. Use the paired local Hub or deliberately enable online mode.")
+        if (jpeg != null && !e.acceptsImages) return Result(false, "This entry has not been configured/tested for image input. Re-add it with Image-capable enabled.")
+        val content: Any = if (jpeg == null) prompt else JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
+            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP))))
+        val budget = when (e.slot) { "scene_description", "vqa" -> 100; "ocr" -> 240; else -> 110 }
+        return post(e.baseUrl, key, JSONObject().put("model", e.modelName).put("max_tokens", budget).put("stream", false)
+            .put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", PromptPolicy.SYSTEM))
+                .put(JSONObject().put("role", "user").put("content", content))), timeoutMs)
+    }
+}
+
+enum class Where { HUB, CLOUD, LOCAL, NONE }
+data class Outcome(val where: Where, val text: String, val detail: String)
+object Orchestrator {
+    fun internetUp(ctx: Context): Boolean {
+        if (Store.forceInternetOff) return false
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+    fun readyEntries(slot: String, location: String) = Store.models.filter { it.slot == slot && it.location == location && it.active && it.status == "READY" }
+    fun plan(ctx: Context, slot: String): Pair<Where, String> = when {
+        !Store.forceHubOff && Store.hubConfig != null -> Where.HUB to "Paired Hub capability will be health-checked"
+        !Store.offlineOnly && !Store.forceHubOff && readyEntries(slot, "HUB").isNotEmpty() -> Where.HUB to "Legacy Hub entry configured; actual request checks availability"
+        !Store.offlineOnly && internetUp(ctx) && readyEntries(slot, "CLOUD").isNotEmpty() -> Where.CLOUD to "Cloud fallback configured"
+        else -> Where.LOCAL to "On-phone fallback where supported; no general local language model installed"
+    }
+    fun run(ctx: Context, slot: String, prompt: String, jpeg: ByteArray?, local: () -> String?): Outcome {
+        val tried = mutableListOf<String>()
+        val started = System.nanoTime()
+        fun budgetLeft() = (System.nanoTime() - started) / 1_000_000 < 25000
+        if (!Store.forceHubOff && Store.hubConfig != null) {
+            val r = HubClient.infer(slot, prompt, jpeg, Store.offlineOnly)
+            if (r.ok) return done(Outcome(Where.HUB, r.text, "Paired Hub capability replied (${r.source})."), slot)
+            tried.add("Paired Hub: ${r.detail}")
+        }
+        // Legacy phone-configured entries remain supported, but are not touched in Offline-only mode.
+        if (!Store.offlineOnly && !Store.forceHubOff) for (e in readyEntries(slot, "HUB").take(2)) {
+            if (!budgetLeft()) break
+            val r = AiClient.ask(e, Store.apiKey(e.id), prompt, jpeg)
+            if (r.ok) return done(Outcome(Where.HUB, r.text, "Hub endpoint replied: ${e.modelName}"), slot)
+            tried.add("Hub ${e.modelName}: ${r.text}")
+        }
+        if (!Store.offlineOnly && internetUp(ctx)) for (e in readyEntries(slot, "CLOUD").take(2)) {
+            if (!budgetLeft()) break
+            val r = AiClient.ask(e, Store.apiKey(e.id), prompt, jpeg)
+            if (r.ok) return done(Outcome(Where.CLOUD, r.text, "Cloud endpoint replied: ${e.modelName}"), slot)
+            tried.add("Cloud ${e.modelName}: ${r.text}")
+        }
+        val fallback = local()
+        return done(if (fallback != null) Outcome(Where.LOCAL, fallback, "Limited local fallback. ${tried.joinToString("; ")}")
+            else Outcome(Where.NONE, "", "No configured processor succeeded. ${tried.joinToString("; ")}"), slot)
+    }
+    private fun done(out: Outcome, slot: String): Outcome {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            Store.aiLog.add(0, "${Store.fmt(System.currentTimeMillis())} [$slot] ${out.where}: ${out.detail.take(160)}")
+            while (Store.aiLog.size > 100) Store.aiLog.removeAt(Store.aiLog.lastIndex)
+        }
+        return out
+    }
+}

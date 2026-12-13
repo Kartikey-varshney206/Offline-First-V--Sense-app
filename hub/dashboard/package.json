@@ -1,0 +1,22 @@
+{
+  "name": "v-sense-hub-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "file:vendor/react.tgz",
+    "react-dom": "file:vendor/react-dom.tgz"
+  },
+  "devDependencies": {
+    "@types/react": "file:vendor/types-react.tgz",
+    "@types/react-dom": "file:vendor/types-react-dom.tgz",
+    "@vitejs/plugin-react": "file:vendor/plugin-react.tgz",
+    "typescript": "file:vendor/typescript.tgz",
+    "vite": "file:vendor/vite.tgz"
+  }
+}
