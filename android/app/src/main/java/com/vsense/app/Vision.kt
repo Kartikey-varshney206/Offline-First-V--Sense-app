@@ -197,9 +197,30 @@ object SpatialAudio {
 
 /** Only the latest small JPEG lives in RAM, cleared on logout. No continuous image upload. */
 object FrameKeeper {
-    @Volatile var jpegSmall: ByteArray? = null
-    @Volatile var time: Long = 0
-    fun offer(bmp: Bitmap) { jpegSmall = compress(bmp); time = System.currentTimeMillis() }
+    data class Frame(val jpeg: ByteArray, val time: Long, val tooDark: Boolean)
+
+    @Volatile private var latest: Frame? = null
+    val time: Long get() = latest?.time ?: 0L
+
+    fun offer(bmp: Bitmap) {
+        val capturedAt = System.currentTimeMillis()
+        val jpeg = compress(bmp)
+        latest = Frame(jpeg, capturedAt, isVeryDark(bmp))
+    }
+
+    fun recent(maxAgeMs: Long): Frame? = latest?.takeIf {
+        it.jpeg.isNotEmpty() && System.currentTimeMillis() - it.time in 0L until maxAgeMs
+    }
+
+    private fun isVeryDark(bitmap: Bitmap): Boolean {
+        // Only flag near-black frames. Leave dim scenes with visible detail to the vision model.
+        for (row in 1..5) for (column in 1..5) {
+            val pixel = bitmap.getPixel((bitmap.width - 1) * column / 6, (bitmap.height - 1) * row / 6)
+            val brightestChannel = maxOf(pixel shr 16 and 255, pixel shr 8 and 255, pixel and 255)
+            if (brightestChannel >= 24) return false
+        }
+        return true
+    }
     fun compress(bmp: Bitmap, maxBytes: Int = 16000): ByteArray {
         var w = min(480, bmp.width); var q = 65
         while (true) {
@@ -212,6 +233,6 @@ object FrameKeeper {
             if (q > 25) q -= 10 else w = (w * 0.75).toInt().coerceAtLeast(64)
         }
     }
-    fun asB64(): String? = jpegSmall?.takeIf { it.isNotEmpty() }?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
-    fun clear() { jpegSmall = null; time = 0 }
+    fun asB64(): String? = latest?.jpeg?.takeIf { it.isNotEmpty() }?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+    fun clear() { latest = null }
 }

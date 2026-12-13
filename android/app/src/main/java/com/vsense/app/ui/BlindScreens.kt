@@ -147,7 +147,13 @@ fun HubConnectionCard() {
                         busy = false
                     }
                 }
-                GhostButton("Disconnect") { HubClient.disconnect(); result = "Hub disconnected and its encrypted credential was removed." }
+                GhostButton("Disconnect") {
+                    scope.launch {
+                        val removed = withContext(Dispatchers.IO) { HubClient.disconnect() }
+                        result = if (removed) "Hub disconnected and its encrypted credential was removed."
+                            else "Could not confirm removal of the saved Hub credential."
+                    }
+                }
             }
         }
         if (result.isNotBlank()) { Gap(8); Text(result, fontSize = 14.sp, color = if (result.startsWith("Healthy") || result.startsWith("Paired")) VC.ok else VC.warn) }
@@ -347,13 +353,22 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
                 GradientButton("Confirm") { Assistant.confirmButton(ctx, true) }; GhostButton("Cancel") { Assistant.confirmButton(ctx, false) }
             }
             if (Assistant.sosCountdown > 0) GradientButton("Cancel SOS · ${Assistant.sosCountdown}s") { Assistant.cancelSos() }
+            if (Assistant.sceneRequestRunning) {
+                TextButton(onClick = { Assistant.cancelScene(ctx) }) { Text("Cancel scene description", color = VC.orange) }
+            } else if (Assistant.canReplayScene) {
+                TextButton(onClick = { Assistant.replayScene() }, enabled = !Assistant.voiceBusy && Assistant.sosCountdown == 0) {
+                    Text("Replay scene description", color = VC.orange)
+                }
+            }
             Gap(8)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 IconButton(onClick = { if (Assistant.wakeOn) { ProfilePrefs.wakeEnabled = false; ProfilePrefs.save(); VoiceService.stop(ctx) } else { ProfilePrefs.wakeEnabled = true; ProfilePrefs.save(); VoiceService.start(ctx) } }) {
                     Icon(if (Assistant.wakeOn) Icons.Filled.Mic else Icons.Filled.MicOff, if (Assistant.wakeOn) "Stop wake-word listening" else "Enable wake-word listening", tint = if (Assistant.wakeOn) VC.orange else VC.dim)
                 }
                 IconButton(onClick = { Assistant.tap(ctx) }) { Icon(Icons.Filled.RecordVoiceOver, "Speak a command without wake word", tint = Color.White) }
-                IconButton(onClick = { Assistant.describe(ctx, PromptPolicy.SCENE) }) { Icon(Icons.Filled.Visibility, "Describe the scene", tint = Color.White) }
+                IconButton(onClick = { Assistant.describe(ctx, PromptPolicy.SCENE) }, enabled = !Assistant.sceneRequestRunning) {
+                    Icon(Icons.Filled.Visibility, "Describe the scene", tint = Color.White)
+                }
                 IconButton(onClick = { front = !front; dets = emptyList(); SpatialMemory.clear(); FrameKeeper.clear() }) { Icon(Icons.Filled.FlipCameraAndroid, "Switch front or back camera", tint = Color.White) }
                 IconButton(onClick = { Assistant.startSos(ctx) }) { Icon(Icons.Filled.Warning, "Start five-second emergency countdown", tint = VC.danger) }
             }

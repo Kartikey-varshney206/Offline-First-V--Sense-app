@@ -237,6 +237,54 @@ def test_scene_prefers_vision_model_only_when_online_processing_allowed(setup, m
     assert result['source']=='LOCAL_HUB' and chosen==['builtin-yolov8n']
 
 
+def test_paired_scene_uses_nvidia_vision_adapter(setup, monkeypatch):
+    admin, device, hub = setup
+    model_id = cloud_model(
+        hub, tasks=['scene_description'], base='https://integrate.api.nvidia.com/v1',
+        provider='nvidia', runtime='openai_chat', images=True,
+    )['id']
+    sample = base64.b64encode(blue_image()).decode()
+    outbound = []
+    original_client = httpx.Client
+
+    def respond(request):
+        assert str(request.url) == 'https://integrate.api.nvidia.com/v1/chat/completions'
+        body = json.loads(request.content)
+        assert body['model'] == 'test-model'
+        image, = [part for part in body['messages'][1]['content'] if part['type'] == 'image_url']
+        assert image['image_url']['url'] == 'data:image/jpeg;base64,' + sample
+        outbound.append(body['messages'][1]['content'][0]['text'])
+        text = 'Blue' if len(outbound) == 1 else 'A blue image fills the view. It appears to be a test scene.'
+        return httpx.Response(200, json={'choices': [{'message': {'content': text}}]})
+
+    monkeypatch.setattr(inference, 'verify_public_dns', lambda _: None)
+    monkeypatch.setattr(inference.httpx, 'Client', lambda **kwargs: original_client(
+        transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    assert admin.put('/admin/policy', json={'policy': 'AUTO'}).status_code == 200
+    tested = admin.post(f'/admin/models/{model_id}/test')
+    assert tested.json()['status'] == 'READY', tested.text
+    assert admin.patch(f'/admin/models/{model_id}', json={'active': True}).status_code == 200
+
+    invitation = admin.post('/admin/pairing', json={}).json()['invitation']
+    paired = device.post('/api/v1/pair', json={'invitation': invitation, 'name': 'Scene fixture'})
+    assert paired.status_code == 200
+    device.headers['Authorization'] = 'Bearer ' + paired.json()['token']
+    assert device.get('/api/v1/capabilities').json()['capabilities'] == [
+        {'task': 'scene_description', 'source': 'CLOUD_VIA_HUB', 'model_id': model_id},
+    ]
+    scene = {'task': 'scene_description', 'image_b64': sample, 'prompt': 'Describe this view.'}
+    response = device.post('/api/v1/inference', json=scene)
+    result = response.json()
+    assert response.status_code == 200 and result['ok'], response.text
+    assert result['source'] == 'CLOUD_VIA_HUB' and result['model_id'] == model_id
+    assert result['text'] == 'A blue image fills the view. It appears to be a test scene.'
+
+    blocked = device.post('/api/v1/inference', json={**scene, 'offline_only': True})
+    assert blocked.json()['source'] == 'UNAVAILABLE'
+    assert outbound == ['What single color is this image? Reply in one word.', 'Describe this view.']
+
+
 def test_admin_reload_restores_csrf_and_real_listener_address(setup):
     a, _, hub = setup
     hub.device_host='192.168.50.1'

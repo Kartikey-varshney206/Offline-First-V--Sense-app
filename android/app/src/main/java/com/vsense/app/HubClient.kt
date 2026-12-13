@@ -115,9 +115,7 @@ object HubClient {
         }
     }
 
-    fun disconnect() {
-        Store.clearHub()
-    }
+    fun disconnect(): Boolean = Store.clearHub()
 
     private fun localConnection(url: URL): HttpsURLConnection {
         val manager = Store.appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -154,7 +152,7 @@ object HubClient {
             if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             val responseBody = readBounded(if (code in 200..299) connection.inputStream else connection.errorStream)
-            if (bearer != null && code in 401..403) Store.clearHub()
+            if (bearer != null && code in 401..403) Store.clearHub(expectedToken = bearer)
             Response(code, responseBody)
         } finally {
             connection.disconnect()

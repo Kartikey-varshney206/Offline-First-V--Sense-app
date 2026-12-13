@@ -96,12 +96,12 @@ fun ProfileOptions(startServices: Boolean = true) {
         SwitchRow("Spatial stereo audio cues", ProfilePrefs.spatialAudio) { ProfilePrefs.spatialAudio = it; persistAndSync() }
         SwitchRow("Attach last camera snapshot to SOS", Store.shareFrameOnSos) { Store.shareFrameOnSos = it; persistAndSync() }
         Gap(14); Text("AI network policy", fontSize = 25.sp, fontWeight = FontWeight.Light)
-        SwitchRow("Allow online/cloud fallback (deliberate)", !Store.offlineOnly) {
+        SwitchRow("Allow online AI processing", !Store.offlineOnly) {
             Store.offlineOnly = !it
             Store.save()
             if (startServices && Assistant.wakeOn) { Assistant.setWake(ctx, false); Assistant.setWake(ctx, true) }
         }
-        Dim("Offline-only is the persistent default. A paired local Hub remains allowed; enabling this switch permits legacy cloud/provider fallbacks and network speech only when separately consented.")
+        Dim("When enabled, the paired Hub may send one recent camera image to its configured online provider when you request vision assistance. Network speech has its own setting. Offline-only still allows a paired local Hub.")
         Gap(14); Text("Activity and sharing", fontSize = 25.sp, fontWeight = FontWeight.Light)
         SwitchRow("Continuously observe GPS walking/movement speed on this phone", ProfilePrefs.trackActivity) {
             ProfilePrefs.trackActivity = it; if (!it) { ProfilePrefs.hourlySummary = false; ProfilePrefs.aiSummary = false }; persistAndSync()

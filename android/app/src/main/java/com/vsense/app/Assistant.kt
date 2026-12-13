@@ -24,6 +24,9 @@ object Assistant {
     @Volatile private var awaitingWakeAck = false
     val voiceBusy get() = wakeChecking || awaitingWakeAck || listening || pending != null || inference?.isActive == true
     var sosCountdown by mutableIntStateOf(0)
+    var sceneRequestRunning by mutableStateOf(false); private set
+    var canReplayScene by mutableStateOf(false); private set
+    private var lastSceneAnswer: String? = null
     var cameraFlipRequests by mutableIntStateOf(0)
     var settingsRequested by mutableStateOf(false)
     private var stt: CommandSpeech? = null
@@ -44,6 +47,7 @@ object Assistant {
     }
     fun reset(ctx: Context) {
         epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); pending = null
+        sceneRequestRunning = false; canReplayScene = false; lastSceneAnswer = null
         sosCountdown = 0; transcript = ""; reply = "Say Hey Rubix or Hey V-Sense."; mode = ""; settingsRequested = false
         Tts.stop()
     }
@@ -197,6 +201,10 @@ object Assistant {
         val clean = parser().stripWake(text, requireWake) ?: return
         transcript = text; val low = clean.trim().lowercase()
         if (low in listOf("cancel", "stop", "cancel emergency", "cancel sos")) {
+            if (sosCountdown == 0 && sceneRequestRunning && (low == "cancel" || low == "stop")) {
+                cancelScene(ctx)
+                return
+            }
             pending = null; cancelSos(); Tts.stop(); if (wakeOn) wakeLoop(ctx); return
         }
         pending?.let { action ->
@@ -260,27 +268,47 @@ object Assistant {
         if (wakeOn) wakeLoop(ctx)
     }
     fun cancelSos() { if (sos?.isActive == true) { sos?.cancel(); sosCountdown = 0; say("Emergency cancelled.") } }
+    fun cancelScene(ctx: Context) {
+        if (!sceneRequestRunning) return
+        inference?.cancel()
+        sceneRequestRunning = false
+        say("Scene description cancelled.")
+        if (wakeOn) wakeLoop(ctx)
+    }
+
+    fun replayScene() {
+        if (Store.currentUser?.role != Role.BLIND || voiceBusy || sosCountdown > 0) return
+        lastSceneAnswer?.let(::say)
+    }
+
     fun describe(ctx: Context, prompt: String, useImage: Boolean = true, slotOverride: String? = null) {
+        val user = Store.currentUser ?: return
+        if (user.role != Role.BLIND) return
         if (wakeChecking) stopWakeCheck(ctx)
         if (inference?.isActive == true) return
-        val frame = if (useImage) FrameKeeper.jpegSmall?.takeIf { it.isNotEmpty() && System.currentTimeMillis() - FrameKeeper.time < 10000 } else null
+        val frame = if (useImage) FrameKeeper.recent(10_000) else null
         if (useImage && frame == null) { say("No recent camera image. Return to the camera first."); return }
+        if (frame?.tooDark == true) { say("The camera view is too dark. Try better lighting or uncover the camera."); return }
         val slot = slotOverride ?: if (useImage) "scene_description" else "general_chat"
         reply = "Checking…"
-        val userId = Store.currentUser?.id
+        val scene = slot == "scene_description"
+        sceneRequestRunning = scene
         inference = scope.launch {
-            val out = withContext(Dispatchers.IO) { Orchestrator.run(ctx, slot, if (slot == "scene_description") PromptPolicy.SCENE else prompt, frame) {
+            val out = withContext(Dispatchers.IO) { Orchestrator.run(ctx, slot, if (scene) PromptPolicy.SCENE else prompt, frame?.jpeg) {
                 if (useImage && slot != "ocr") SpatialMemory.all().filter { System.currentTimeMillis() - it.time < 3000 }.take(4)
                     .takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "On-phone objects: ") { "${it.label} ${it.zone}" } else null
             } }
-            if (Store.currentUser?.id != userId) return@launch
+            sceneRequestRunning = false
+            if (Store.currentUser?.id != user.id) return@launch
             mode = out.where.name
-            say(when {
+            val answer = when {
                 out.where == Where.NONE -> "No model is available for that task. Check AI setup."
                 slot == "ocr" -> out.text
-                slot == "scene_description" -> PromptPolicy.concise(out.text, PromptPolicy.SCENE_WORD_LIMIT)
+                scene -> PromptPolicy.concise(out.text, PromptPolicy.SCENE_WORD_LIMIT)
                 else -> PromptPolicy.concise(out.text)
-            })
+            }
+            if (scene && out.where != Where.NONE) { lastSceneAnswer = answer; canReplayScene = true }
+            say(answer)
             if (wakeOn) wakeLoop(ctx)
         }
     }

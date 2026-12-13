@@ -81,14 +81,14 @@ object Orchestrator {
             if (r.ok) return done(Outcome(Where.HUB, r.text, "Paired Hub capability replied (${r.source})."), slot)
             tried.add("Paired Hub: ${r.detail}")
         }
-        // Legacy phone-configured entries remain supported, but are not touched in Offline-only mode.
-        if (!Store.offlineOnly && !Store.forceHubOff) for (e in readyEntries(slot, "HUB").take(2)) {
+        // Only the paired Hub can process a camera image off the phone.
+        if (jpeg == null && !Store.offlineOnly && !Store.forceHubOff) for (e in readyEntries(slot, "HUB").take(2)) {
             if (!budgetLeft()) break
             val r = AiClient.ask(e, Store.apiKey(e.id), prompt, jpeg)
             if (r.ok) return done(Outcome(Where.HUB, r.text, "Hub endpoint replied: ${e.modelName}"), slot)
             tried.add("Hub ${e.modelName}: ${r.text}")
         }
-        if (!Store.offlineOnly && internetUp(ctx)) for (e in readyEntries(slot, "CLOUD").take(2)) {
+        if (jpeg == null && !Store.offlineOnly && internetUp(ctx)) for (e in readyEntries(slot, "CLOUD").take(2)) {
             if (!budgetLeft()) break
             val r = AiClient.ask(e, Store.apiKey(e.id), prompt, jpeg)
             if (r.ok) return done(Outcome(Where.CLOUD, r.text, "Cloud endpoint replied: ${e.modelName}"), slot)

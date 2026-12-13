@@ -76,20 +76,22 @@ object Store {
     }
     fun setApiKey(entryId: String, key: String) { secure.edit().putString("key_$entryId", key).apply() }
     fun hubToken(): String = secure.getString("hub_token", "") ?: ""
-    fun setHubConfig(config: HubConfig, token: String) {
-        hubConfig = config
-        secure.edit()
+    @Synchronized fun setHubConfig(config: HubConfig, token: String) {
+        val saved = secure.edit()
             .putString("hub_endpoint", config.endpoint)
             .putString("hub_cert_sha256", config.certSha256)
             .putString("hub_device_id", config.deviceId)
             .putString("hub_policy", config.policy)
             .putString("hub_token", token)
-            .apply()
+            .commit()
+        check(saved) { "Could not save the encrypted Hub credential." }
+        hubConfig = config
     }
-    fun clearHub() {
+    @Synchronized fun clearHub(expectedToken: String? = null): Boolean {
+        if (expectedToken != null && hubToken() != expectedToken) return false
         hubConfig = null
-        secure.edit().remove("hub_endpoint").remove("hub_cert_sha256").remove("hub_device_id")
-            .remove("hub_policy").remove("hub_token").apply()
+        return secure.edit().remove("hub_endpoint").remove("hub_cert_sha256").remove("hub_device_id")
+            .remove("hub_policy").remove("hub_token").commit()
     }
     fun removeModel(entry: ModelEntry) {
         models.remove(entry)
