@@ -15,12 +15,14 @@ import threading
 import time
 import uuid
 from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form, Depends
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from storage import Storage, private_addresses
 from inference import Executors, TASKS, LOCAL_TASKS, image_bytes, normalize_cloud_url, blue_image, YoloExecutor
+from received import ReceivedScenes
+from radio_mesh import RadioMesh
 
 ROOT = Path(__file__).resolve().parent
 BUILTIN = ROOT.parent / 'android/app/src/main/assets/yolov8n.tflite'
@@ -60,6 +62,11 @@ class Inference(BaseModel):
     offline_only: bool = False
 
 
+class RadioExchange(BaseModel):
+    packets: list[dict] = Field(default_factory=list, max_length=4)
+    seen: list[str] = Field(default_factory=list, max_length=64)
+
+
 class Hub:
     def __init__(self, state: Path, builtin=BUILTIN):
         self.storage = Storage(state, builtin)
@@ -71,6 +78,8 @@ class Hub:
         self.rate_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='vsense-inference')
         self.slots = threading.BoundedSemaphore(2)
+        self.received = ReceivedScenes(self.storage, self.process_received)
+        self.mesh = RadioMesh(self.storage, self.received)
 
     def limited(self, category, id, limit=20):
         now = time.monotonic()
@@ -85,7 +94,7 @@ class Hub:
 
     def capabilities(self, offline=False):
         allow = self.storage.get('policy') == 'AUTO' and not offline
-        return [{'task': task, 'model_id': m['id'], 'source': 'LOCAL_HUB' if m['runtime'] == 'tflite_yolo' else 'CLOUD_VIA_HUB'} for m in self.storage.models() if m['active'] and m['status'] == 'READY' and (m['runtime'] == 'tflite_yolo' or allow) for task in m['tasks']]
+        return [{'task': task, 'model_id': m['id'], 'source': 'LOCAL_HUB' if m['provider'] == 'local' else 'CLOUD_VIA_HUB'} for m in self.storage.models() if m['active'] and m['status'] == 'READY' and (m['provider'] == 'local' or allow) for task in m['tasks']]
 
     def validate_tasks(self, runtime, images, tasks):
         if not tasks or len(tasks) != len(set(tasks)) or any(t not in TASKS for t in tasks):
@@ -97,6 +106,16 @@ class Hub:
             raise ValueError('Visual tasks require an image-capable model; chat providers are not YOLO detectors.')
 
     def create_model(self, body):
+        if body.runtime == 'ollama_vision' and body.provider == 'local':
+            self.validate_tasks(body.runtime, True, body.tasks)
+            if not all(c.isalnum() or c in '-_./:' for c in body.name) or '..' in body.name:
+                raise ValueError('Enter an installed Ollama model tag.')
+            model = {'id': uuid.uuid4().hex, 'name': body.name, 'provider': 'local', 'base_url': 'http://127.0.0.1:11434',
+                     'runtime': body.runtime, 'accepts_images': True, 'tasks': body.tasks, 'status': 'UNTESTED',
+                     'active': False, 'version': 1, 'detail': 'Test the installed local model before activation.',
+                     'last_test': None, 'credential_id': None, 'file_path': None, 'file_name': None}
+            self.storage.put_model(model)
+            return model
         if body.runtime not in {'openai_chat', 'xai_responses'} or body.provider not in {'nvidia', 'gemini', 'xai', 'custom'}:
             raise ValueError('Upload a local model or use a supported cloud connector.')
         self.validate_tasks(body.runtime, body.accepts_images, body.tasks)
@@ -125,8 +144,15 @@ class Hub:
         self.storage.put_model(model)
         try:
             data = blue_image() if model['accepts_images'] else None
-            task = 'object_detection' if model['runtime'] == 'tflite_yolo' else 'general_chat'
-            result = self.executors.run(model, task, 'What single color is this image? Reply in one word.' if data else 'Reply with the word ok.', data, self.storage.credential(model.get('credential_id')), self.storage.get('policy') == 'AUTO')
+            task = 'object_detection' if model['runtime'] == 'tflite_yolo' else ('vqa' if data else 'general_chat')
+            prompt = 'Reply with the word ok.'
+            if model['runtime'] == 'ollama_vision':
+                task = 'scene_description'
+                prompt = 'Describe this image in a short sentence. Include its main color.'
+            elif data:
+                prompt = 'What single color is this image? Reply in one word.'
+            result = self.executors.run(model, task, prompt, data,
+                                        self.storage.credential(model.get('credential_id')), self.storage.get('policy') == 'AUTO')
             if data and model['runtime'] != 'tflite_yolo' and 'blue' not in result['text'].lower():
                 raise ValueError('Image test did not identify the blue test image; vision capability is unverified.')
             model.update(status='READY', detail='Real local YOLO invocation succeeded.' if model['runtime'] == 'tflite_yolo' else ('Real image input test succeeded.' if data else 'Real text input test succeeded.'))
@@ -142,24 +168,32 @@ class Hub:
             return str(exc)[:240]
         return f'{type(exc).__name__}: request/runtime failed. Check local runtime or provider configuration.'
 
-    def inference(self, body):
+    def process_received(self, id, prompt, data, offline_only, task):
+        body = Inference(task=task, prompt=prompt, offline_only=offline_only)
+        return self.inference(body, received_id=id, received_bytes=data or None)
+
+    def inference(self, body, *, received_id=None, received_bytes=None):
         started = time.monotonic()
         if body.task not in TASKS:
             raise ValueError('Unsupported task.')
-        data = image_bytes(body.image_b64)
+        data = received_bytes if received_id else image_bytes(body.image_b64)
         if body.task in {'object_detection', 'scene_description', 'vqa', 'ocr'} and data is None:
             raise ValueError('This task requires an image.')
         allow = self.storage.get('policy') == 'AUTO' and not body.offline_only
-        models = [m for m in self.storage.models() if m['active'] and m['status'] == 'READY' and body.task in m['tasks'] and (m['runtime'] == 'tflite_yolo' or allow)]
+        models = [m for m in self.storage.models() if m['active'] and m['status'] == 'READY' and body.task in m['tasks'] and (m['provider'] == 'local' or allow)]
+        if received_id:
+            models = [m for m in models if m['provider'] in {'local', 'nvidia'} and m['runtime'] != 'tflite_yolo']
         if body.task == 'scene_description':
             # A vision-language model can describe context. YOLO can only list objects.
-            models.sort(key=lambda m: m['runtime'] == 'tflite_yolo')
+            models.sort(key=lambda m: (m['runtime'] == 'tflite_yolo', m['provider'] != 'nvidia'))
         errors = []
         result = None
         for model in models[:2]:
             if time.monotonic() - started > 18:
                 break
             try:
+                if received_id and not self.received.can_process(received_id):
+                    break
                 # Re-read policy immediately before dispatch, not just at queue time.
                 allow_now = self.storage.get('policy') == 'AUTO' and not body.offline_only
                 result = self.executors.run(model, body.task, body.prompt, data, self.storage.credential(model.get('credential_id')), allow_now)
@@ -167,7 +201,11 @@ class Hub:
             except Exception as exc:
                 errors.append(self.safe_error(exc))
         elapsed = round((time.monotonic() - started) * 1000, 1)
-        result = result or {'ok': False, 'text': '', 'source': 'UNAVAILABLE', 'detail': '; '.join(errors) if errors else 'No active compatible executor. Use the phone fallback; cloud is blocked in Offline-only.'}
+        waiting = ('Waiting for an active local vision model.' if not allow else
+                   'Waiting for NVIDIA or an active local vision model.')
+        result = result or {'ok': False, 'text': '', 'source': 'UNAVAILABLE', 'detail': (
+            waiting if received_id else '; '.join(errors) if errors else
+            'No active compatible executor. Use the phone fallback; cloud is blocked in Offline-only.')}
         result['elapsed_ms'] = elapsed
         self.storage.log(body.task, result['source'], result['ok'], elapsed)
         return result
@@ -202,7 +240,18 @@ def create_apps(state=None, builtin=BUILTIN):
         yield
         # CLI owns process lifetime; no forced uninstall, startup task or model download.
     admin = FastAPI(title='V-Sense local administration', docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    device = FastAPI(title='V-Sense device API', docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def device_lifespan(app):
+        worker = threading.Thread(target=hub.received.run, name='vsense-received-files', daemon=True)
+        hub.received.stopping.clear()
+        worker.start()
+        try:
+            yield
+        finally:
+            hub.received.stopping.set()
+            hub.received.wake.set()
+            await asyncio.to_thread(worker.join, 2)
+    device = FastAPI(title='V-Sense device API', docs_url=None, redoc_url=None, openapi_url=None, lifespan=device_lifespan)
     admin.state.hub = device.state.hub = hub
     allowed_hosts = {'127.0.0.1:8765', 'localhost:8765', '127.0.0.1', 'localhost'}
     allowed_origins = {'http://' + h for h in allowed_hosts}
@@ -323,8 +372,10 @@ def create_apps(state=None, builtin=BUILTIN):
 
     @admin.post('/admin/models/{id}/test', dependencies=[Depends(admin_auth)])
     async def test_model(id: str):
-        # Explicit admin validation can include a cold TensorFlow import.
-        return await hub.bounded(hub.test, id, timeout=60)
+        # The local GPU vision model takes longer to load than the online adapters.
+        model = hub.storage.model(id)
+        timeout = 125 if model and model['runtime'] == 'ollama_vision' else 60
+        return await hub.bounded(hub.test, id, timeout=timeout)
 
     @admin.post('/admin/models/upload', dependencies=[Depends(admin_auth)])
     async def upload(file: UploadFile = File(...), name: str = Form(...), tasks: str = Form(...)):
@@ -362,7 +413,53 @@ def create_apps(state=None, builtin=BUILTIN):
     def revoke(id: str):
         if not hub.storage.revoke(id):
             raise HTTPException(404, 'Device not found.')
+        hub.received.revoke(id)
         return {'ok': True}
+
+    @admin.get('/admin/received', dependencies=[Depends(admin_auth)])
+    def received_files():
+        return hub.received.files()
+
+    @admin.get('/admin/received/{id}/image', dependencies=[Depends(admin_auth)])
+    def received_image(id: uuid.UUID):
+        data, media_type = hub.received.image(str(id))
+        return Response(data, media_type=media_type)
+
+    @admin.delete('/admin/received/{id}', dependencies=[Depends(admin_auth)])
+    def remove_received(id: uuid.UUID):
+        hub.received.remove(str(id))
+        return {'ok': True}
+
+    @admin.post('/admin/mesh/enroll', dependencies=[Depends(admin_auth)])
+    def enroll_mesh(body: PairCreate):
+        endpoint = f'https://{hub.device_host}:8766' if not ipaddress.ip_address(hub.device_host).is_loopback else None
+        return {'enrollment': hub.mesh.enroll(body.name, endpoint, hub.storage.cert_fingerprint,
+                                               hub.storage.get('policy'), mailbox_connection())}
+
+    def mailbox_connection():
+        try:
+            lines = (ROOT.parent / 'backend/state/connection.txt').read_text(encoding='utf-8').splitlines()
+            address = next(line.removeprefix('Address: ').strip() for line in lines if line.startswith('Address: '))
+            pin = next(line.removeprefix('Certificate SHA-256: ').strip() for line in lines
+                       if line.startswith('Certificate SHA-256: '))
+        except (OSError, UnicodeError, StopIteration):
+            return None
+        if address != f'https://{hub.device_host}:8767' or len(pin) != 64 or any(c not in '0123456789abcdef' for c in pin):
+            return None
+        return {'address': address, 'pin': pin}
+
+    @admin.get('/admin/mailbox-setup', dependencies=[Depends(admin_auth)])
+    def mailbox_setup():
+        details = mailbox_connection()
+        if details is None:
+            raise HTTPException(404, 'The laptop mailbox has no saved connection details.')
+        return details
+
+    @admin.post('/radio/exchange')
+    def exchange_radio(body: RadioExchange, request: Request):
+        if not secrets.compare_digest(request.headers.get('x-vsense-bridge', ''), hub.mesh.bridge_token):
+            raise HTTPException(401, 'Local radio bridge authorization required.')
+        return {'packets': hub.mesh.exchange(body.packets, set(body.seen))}
 
     @admin.post('/admin/inference', dependencies=[Depends(admin_auth)])
     async def admin_inference(body: Inference):
@@ -423,10 +520,11 @@ def main():
     if args.renew_device_certificate:
         hub.storage.cert_fingerprint = hub.storage.ensure_certificate(renew=True)
         with hub.storage.lock:
-            hub.storage.conn.execute('UPDATE devices SET revoked=1')
+            hub.storage.conn.execute('UPDATE devices SET revoked=1 WHERE id NOT IN (SELECT owner FROM mesh_enrollments)')
+            hub.storage.conn.execute("UPDATE devices SET hash=lower(hex(randomblob(32))) WHERE id IN (SELECT owner FROM mesh_enrollments)")
             hub.storage.conn.execute('DELETE FROM invitations')
             hub.storage.conn.commit()
-        print('Local certificate deliberately renewed; existing device credentials revoked. Re-pair using the new pin.')
+        print('Local certificate renewed. Create fresh HTTPS setup codes; existing radio enrollments are still valid.')
     from cryptography import x509
     cert = x509.load_pem_x509_certificate((hub.storage.state / 'device-cert.pem').read_bytes())
     addresses = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress)

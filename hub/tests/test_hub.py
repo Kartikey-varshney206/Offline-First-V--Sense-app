@@ -291,3 +291,32 @@ def test_admin_reload_restores_csrf_and_real_listener_address(setup):
     state=a.get('/admin/state').json()
     assert state['csrf']==a.headers['X-CSRF-Token']
     assert state['network']['addresses']==['192.168.50.1']
+
+
+def test_local_scene_retries_empty_moondream_response(monkeypatch):
+    original_client = httpx.Client
+    prompts = []
+    image = blue_image()
+
+    def respond(request):
+        assert request.url.host == '127.0.0.1'
+        if request.url.path == '/api/tags':
+            return httpx.Response(200, json={'models': [
+                {'name': 'moondream:latest', 'size': 30_000_000, 'digest': 'fixture'},
+            ]})
+        assert request.url.path == '/api/generate'
+        data = json.loads(request.content)
+        assert base64.b64decode(data['images'][0]) == image
+        prompts.append(data['prompt'])
+        response = '!!!IMAGE!!!' if len(prompts) == 1 else '!!!IMAGE!!! A blue cup sits beside a notebook.'
+        return httpx.Response(200, json={'response': response})
+
+    monkeypatch.setattr(inference.httpx, 'Client', lambda **kw: original_client(
+        transport=httpx.MockTransport(respond), **kw,
+    ))
+    original = 'Describe the visible scene in detail.'
+    result = Executors().ollama_vision({'id': 'fixture', 'name': 'moondream:latest'},
+                                       'scene_description', original, image)
+    assert len(prompts) == 2 and prompts[0] == original and prompts[1] != original
+    assert result['source'] == 'LOCAL_HUB'
+    assert result['text'] == 'A blue cup sits beside a notebook.'

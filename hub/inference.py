@@ -137,6 +137,8 @@ class Executors:
             if task == 'scene_description':
                 text += ' Detection-only summary; other scene details are unavailable.'
             return {'ok': True, 'text': text, 'source': 'LOCAL_HUB', 'model_id': model['id'], 'detail': 'Real YOLOv8n inference; view-relative positions, no measured distance.', 'detections': detections}
+        if model['runtime'] == 'ollama_vision':
+            return self.ollama_vision(model, task, prompt, data)
         # This guard precedes URL resolution, credential use and HTTP client construction.
         if not allow_cloud:
             raise ValueError('Cloud calls are blocked by Offline-only policy.')
@@ -185,6 +187,42 @@ class Executors:
         if not text:
             raise ValueError('Provider returned no visible text; check model API/reasoning budget.')
         return {'ok': True, 'text': text[:12000], 'source': 'CLOUD_VIA_HUB', 'model_id': model['id'], 'detail': 'Internet provider processed this request; not offline inference.'}
+
+    def ollama_vision(self, model, task, prompt, data):
+        if task == 'object_detection' or (task in {'scene_description', 'vqa', 'ocr'} and data is None):
+            raise ValueError('This local model requires an image for visual requests.')
+        if model['name'].lower().endswith(('-cloud', ':cloud')):
+            raise ValueError('Cloud model tags are unavailable in the local connector.')
+        request = {
+            'model': model['name'],
+            'prompt': prompt or 'Describe the view clearly using only visible details.',
+            'stream': False,
+            'options': {'temperature': 0, 'num_predict': 192},
+            'keep_alive': '10m',
+        }
+        if data:
+            request['images'] = [base64.b64encode(data).decode('ascii')]
+        with httpx.Client(base_url='http://127.0.0.1:11434', timeout=httpx.Timeout(120., connect=2.),
+                          trust_env=False, follow_redirects=False) as client:
+            installed = client.get('/api/tags')
+            installed.raise_for_status()
+            model_name = model['name']
+            accepted_names = {model_name} if ':' in model_name else {model_name, model_name + ':latest'}
+            if not any(entry.get('name') in accepted_names and not entry.get('remote_model')
+                       and entry.get('digest') and entry.get('size', 0) > 20_000_000
+                       for entry in installed.json().get('models', [])):
+                raise ValueError('Install the local vision model in Ollama before testing.')
+            prompts = [request['prompt']]
+            if task == 'scene_description':
+                prompts.append('Describe this image in a short paragraph. Include the most visible objects and where they are.')
+            for candidate in dict.fromkeys(prompts):
+                response = client.post('/api/generate', json={**request, 'prompt': candidate})
+                response.raise_for_status()
+                text = response.json()['response'].strip().removeprefix('!!!IMAGE!!!').strip()
+                if text:
+                    return {'ok': True, 'text': text[:12000], 'source': 'LOCAL_HUB', 'model_id': model['id'],
+                            'detail': 'Local Hub vision model.'}
+        raise ValueError('The local model returned no description.')
 
 
 def blue_image() -> bytes:
