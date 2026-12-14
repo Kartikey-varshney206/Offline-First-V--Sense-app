@@ -28,12 +28,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Store.init(this)
         Mailbox.init(this)
+        RadioPackets.init(this)
         Tts.init(this)
         setContent {
             VSenseTheme {
                 val user = Store.currentUser
                 LaunchedEffect(user?.id) {
                     Mailbox.activate(user?.id)
+                    if (user?.role == Role.BLIND) Assistant.resumeRadioScene(this@MainActivity, user.id)
+                    if (user != null && RadioLinks.missingPermissions(this@MainActivity).isEmpty() &&
+                        ((user.role == Role.BLIND && RadioPackets.preferredRelay(user.id) != null) ||
+                            (user.role == Role.GUARDIAN && RadioPackets.autoCarry(user.id)))) {
+                        RadioSessionService.start(this@MainActivity)
+                    }
                     Mailbox.active?.let {
                         Mailbox.schedule(this@MainActivity, it.profile)
                         Mailbox.spur(this@MainActivity, it.profile)
@@ -52,6 +59,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun logout() {
+        RadioSessionService.stop(this)
         VoiceService.stop(this)
         ActivityService.stop(this)
         GuardianSyncService.stop(this)

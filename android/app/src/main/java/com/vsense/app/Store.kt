@@ -76,6 +76,8 @@ object Store {
     }
     fun setApiKey(entryId: String, key: String) { secure.edit().putString("key_$entryId", key).apply() }
     fun hubToken(): String = secure.getString("hub_token", "") ?: ""
+    internal fun radioSecret(key: String): String? = secure.getString(key, null)
+    internal fun saveRadioSecret(key: String, value: String?): Boolean = secure.edit().putString(key, value).commit()
     @Synchronized fun setHubConfig(config: HubConfig, token: String) {
         val saved = secure.edit()
             .putString("hub_endpoint", config.endpoint)

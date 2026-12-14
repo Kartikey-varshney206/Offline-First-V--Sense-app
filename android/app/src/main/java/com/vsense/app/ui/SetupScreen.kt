@@ -98,6 +98,7 @@ fun ProfileOptions(startServices: Boolean = true) {
         Gap(14); Text("AI network policy", fontSize = 25.sp, fontWeight = FontWeight.Light)
         SwitchRow("Allow online AI processing", !Store.offlineOnly) {
             Store.offlineOnly = !it
+            if (!it) Store.currentUser?.id?.let(RadioPackets::cancelProviderIfNeeded)
             Store.save()
             if (startServices && Assistant.wakeOn) { Assistant.setWake(ctx, false); Assistant.setWake(ctx, true) }
         }

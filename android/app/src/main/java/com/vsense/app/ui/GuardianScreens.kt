@@ -73,6 +73,15 @@ fun GuardianApp(onLogout: () -> Unit) {
     val me = Store.currentUser?.takeIf { it.role == Role.GUARDIAN } ?: return
     var selected by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf(false) }
+    var radio by remember { mutableStateOf(false) }
+    if (radio) {
+        BackHandler { radio = false }
+        Column(Modifier.fillMaxSize()) {
+            TextButton(onClick = { radio = false }) { Text("Back to guardian inbox") }
+            RadioFilesScreen(me)
+        }
+        return
+    }
     var map by remember { mutableStateOf(false) }
     var online by remember(me.id) { mutableStateOf(true) }
     val refresh = rememberPullToRefreshState()
@@ -94,6 +103,7 @@ fun GuardianApp(onLogout: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selected != null || profile) IconButton(onClick = { selected = null; profile = false; map = false }) { Icon(Icons.Filled.ArrowBack, "Return to guardian profiles") }
             Logo(23); Spacer(Modifier.weight(1f))
+            if (selected == null && !profile) TextButton(onClick = { radio = true }) { Text("Radio files") }
             TextButton(onClick = { online = !online; profile = false; selected = null }) { Text(if (online) "Demo circle" else "Online inbox") }
             if (canRefresh && !online) IconButton(onClick = { refresh.startRefresh() }, enabled = !refresh.isRefreshing) {
                 Icon(Icons.Filled.Refresh, "Refresh guardian inbox")

@@ -58,6 +58,9 @@ fun BlindApp(onLogout: () -> Unit) {
     LaunchedEffect(Assistant.settingsRequested) {
         if (Assistant.settingsRequested) { settings = true; page = 1; Assistant.settingsRequested = false }
     }
+    LaunchedEffect(Assistant.radioSettingsRequested) {
+        if (Assistant.radioSettingsRequested) { settings = true; page = 5; Assistant.radioSettingsRequested = false }
+    }
     LaunchedEffect(Store.currentUser?.id) {
         if (ProfilePrefs.wakeEnabled && ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) VoiceService.start(ctx)
         if ((ProfilePrefs.trackActivity || ProfilePrefs.autoLocation || ProfilePrefs.hourlySummary) && ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) ActivityService.start(ctx)
@@ -70,7 +73,7 @@ fun BlindApp(onLogout: () -> Unit) {
                 Text("Your settings", fontSize = 28.sp, fontWeight = FontWeight.Light)
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Preferences", "Guardians", "Memory", "Contacts", "Online guardians").forEachIndexed { i, label -> Pill(label, page == i) { page = i } }
+                listOf("Preferences", "Guardians", "Memory", "Contacts", "Online guardians", "Radio files").forEachIndexed { i, label -> Pill(label, page == i) { page = i } }
             }
             Box(Modifier.weight(1f)) {
                 when (page) {
@@ -90,7 +93,8 @@ fun BlindApp(onLogout: () -> Unit) {
                     1 -> BlindGuardians()
                     2 -> MemoryPanel()
                     3 -> BlindProfile(onLogout)
-                    else -> Store.currentUser?.let { MailboxScreen(it, Modifier.fillMaxSize()) }
+                    4 -> Store.currentUser?.let { MailboxScreen(it, Modifier.fillMaxSize()) }
+                    else -> Store.currentUser?.let { RadioFilesScreen(it) }
                 }
             }
         }
@@ -100,64 +104,56 @@ fun BlindApp(onLogout: () -> Unit) {
 @Composable
 fun HubConnectionCard() {
     val scope = rememberCoroutineScope()
-    var endpoint by remember { mutableStateOf(Store.hubConfig?.endpoint ?: "") }
-    var pin by remember { mutableStateOf(Store.hubConfig?.certSha256 ?: "") }
+    val config = Store.hubConfig
+    var endpoint by remember(config?.endpoint) { mutableStateOf(config?.endpoint.orEmpty()) }
+    var pin by remember { mutableStateOf("") }
     var invitation by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("V-Sense phone") }
+    var manual by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
-    val config = Store.hubConfig
     VCard(Modifier.fillMaxWidth()) {
-        Text("Laptop Hub connection", fontSize = 25.sp, fontWeight = FontWeight.Light)
-        Dim("Pair only after the laptop dashboard creates a one-use invitation. The address must be a literal private IPv4 HTTPS:8766 endpoint; no radio or internet-sharing state is changed.")
-        if (config != null) {
-            Gap(8)
-            Text("Paired/configured", color = VC.ok, fontWeight = FontWeight.Medium)
-            Dim("${config.endpoint} · certificate pin ${config.certSha256.take(16)}… · policy ${config.policy}")
-            Dim("This label does not claim that the Hub or a physical radio is reachable.")
+        Text("Hub network address", fontSize = 25.sp, fontWeight = FontWeight.Light)
+        if (config == null) {
+            Dim("A Hub setup code in Radio files fills in your address, certificate and access details.")
+            GhostButton(if (manual) "Hide manual setup" else "Manual pairing") { manual = !manual }
+        } else {
+            Dim("Update this only if the same laptop gets a different address. A new laptop or certificate needs a fresh Hub setup code.")
         }
-        Gap(8)
-        OutlinedTextField(endpoint, { endpoint = it }, Modifier.fillMaxWidth(), label = { Text("Hub address (https://private-ip:8766)") }, singleLine = true)
-        Gap(6)
-        OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(), label = { Text("Server certificate SHA-256 pin") }, singleLine = true)
-        Gap(6)
-        OutlinedTextField(invitation, { invitation = it }, Modifier.fillMaxWidth(), label = { Text("One-use pairing invitation") }, singleLine = true)
-        Gap(6)
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Device name (optional)") }, singleLine = true)
-        Gap(8)
-        GradientButton(if (busy) "Pairing…" else "Pair with invitation", enabled = !busy) {
-            busy = true; result = ""
-            scope.launch {
-                val r = withContext(Dispatchers.IO) { HubClient.pair(endpoint, pin, invitation, name) }
-                result = r.detail
-                if (r.ok) invitation = ""
-                busy = false
+        if (config != null || manual) {
+            OutlinedTextField(endpoint, { endpoint = it }, Modifier.fillMaxWidth(),
+                label = { Text("Hub address (https://private-ip:8766)") }, singleLine = true)
+        }
+        if (config != null) {
+            GradientButton("Save Hub address", enabled = !busy && endpoint.trim() != config.endpoint) {
+                result = runCatching { HubClient.changeAddress(endpoint); "Hub address saved." }
+                    .getOrElse { it.message ?: "Check the Hub address." }
             }
-        }
-        if (config != null) {
-            Gap(8)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GhostButton("Test capabilities") {
-                    busy = true; result = ""
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) { HubClient.capabilities() }
-                        result = if (r.ok && r.snapshot != null) {
-                            val tasks = r.snapshot.capabilities.joinToString { it.task }
-                            "Healthy response. Policy ${r.snapshot.policy}; capabilities: ${tasks.ifBlank { "none" }}"
-                        } else r.detail
-                        busy = false
-                    }
+            GradientButton("Test Hub connection", enabled = !busy) {
+                busy = true
+                scope.launch {
+                    val response = withContext(Dispatchers.IO) { HubClient.capabilities() }
+                    result = if (response.ok) "Hub reachable." else response.detail
+                    busy = false
                 }
-                GhostButton("Disconnect") {
-                    scope.launch {
-                        val removed = withContext(Dispatchers.IO) { HubClient.disconnect() }
-                        result = if (removed) "Hub disconnected and its encrypted credential was removed."
-                            else "Could not confirm removal of the saved Hub credential."
+            }
+        } else if (manual) {
+            OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(),
+                label = { Text("Server certificate SHA-256 pin") }, singleLine = true)
+            OutlinedTextField(invitation, { invitation = it }, Modifier.fillMaxWidth(),
+                label = { Text("One-use pairing invitation") }, singleLine = true)
+            GradientButton(if (busy) "Pairing…" else "Pair with invitation", enabled = !busy) {
+                busy = true
+                scope.launch {
+                    val response = withContext(Dispatchers.IO) {
+                        HubClient.pair(endpoint, pin, invitation, android.os.Build.MODEL)
                     }
+                    result = response.detail
+                    if (response.ok) invitation = ""
+                    busy = false
                 }
             }
         }
-        if (result.isNotBlank()) { Gap(8); Text(result, fontSize = 14.sp, color = if (result.startsWith("Healthy") || result.startsWith("Paired")) VC.ok else VC.warn) }
+        if (result.isNotBlank()) Text(result, fontSize = 14.sp)
     }
 }
 
@@ -285,7 +281,7 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
                                             val found = Detector.detect(c, bmp)
                                             if (alive.get() && now - lastFrame >= 800) {
                                                 lastFrame = now
-                                                FrameKeeper.offer(bmp, found, now)
+                                                FrameKeeper.offer(bmp, now)
                                             }
                                             val aspect = bmp.width.toFloat() / bmp.height
                                             SpatialMemory.update(found, now)

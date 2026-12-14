@@ -197,17 +197,15 @@ object SpatialAudio {
 
 /** Only the latest small JPEG lives in RAM, cleared on logout. No continuous image upload. */
 object FrameKeeper {
-    data class Frame(val jpeg: ByteArray, val time: Long, val tooDark: Boolean, val phoneDetectionSummary: String?)
+    data class Frame(val jpeg: ByteArray, val sceneJpeg: ByteArray, val time: Long, val tooDark: Boolean)
 
     @Volatile private var latest: Frame? = null
     val time: Long get() = latest?.time ?: 0L
 
-    fun offer(bmp: Bitmap, detections: List<Det> = emptyList(), capturedAt: Long = System.currentTimeMillis()) {
+    fun offer(bmp: Bitmap, capturedAt: Long = System.currentTimeMillis()) {
         val jpeg = compress(bmp)
-        val objects = detections.map { "${it.label} ${it.zone}" }.distinct().take(4)
-        val summary = objects.takeIf { it.isNotEmpty() }
-            ?.joinToString(", ", prefix = "Phone detection only. I detected ", postfix = ".")
-        latest = Frame(jpeg, capturedAt, isVeryDark(bmp), summary)
+        val sceneJpeg = compress(bmp, maxBytes = 140_000, maxWidth = 768, initialQuality = 80)
+        latest = Frame(jpeg, sceneJpeg, capturedAt, isVeryDark(bmp))
     }
 
     fun recent(maxAgeMs: Long): Frame? = latest?.takeIf {
@@ -223,8 +221,8 @@ object FrameKeeper {
         }
         return true
     }
-    fun compress(bmp: Bitmap, maxBytes: Int = 16000): ByteArray {
-        var w = min(480, bmp.width); var q = 65
+    fun compress(bmp: Bitmap, maxBytes: Int = 16000, maxWidth: Int = 480, initialQuality: Int = 65): ByteArray {
+        var w = min(maxWidth, bmp.width); var q = initialQuality
         while (true) {
             val h = (w * bmp.height.toFloat() / bmp.width).toInt().coerceAtLeast(1)
             val small = Bitmap.createScaledBitmap(bmp, w, h, true)

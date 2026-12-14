@@ -12,9 +12,11 @@ data class MapZoomIntent(val zoomIn: Boolean) : VoiceIntent()
 data class WhereIntent(val obj: String) : VoiceIntent()
 object SosIntent : VoiceIntent()
 object DescribeIntent : VoiceIntent()
+object ReplaySceneIntent : VoiceIntent()
 object ReadIntent : VoiceIntent()
 object FlipCameraIntent : VoiceIntent()
 object SettingsIntent : VoiceIntent()
+object RadioSettingsIntent : VoiceIntent()
 object PairIntent : VoiceIntent()
 object StopSharingIntent : VoiceIntent()
 data class AskIntent(val question: String) : VoiceIntent()
@@ -49,9 +51,11 @@ class IntentParser(private val wakeWords: List<String>) {
         val t = stripWake(input, requireWake) ?: return UnknownIntent(input)
         if (t in listOf("flip camera", "switch camera", "change camera")) return FlipCameraIntent
         if (t in listOf("settings", "open settings")) return SettingsIntent
+        if (t in listOf("radio files", "open radio files", "set up radio", "set up my relay")) return RadioSettingsIntent
         if (t in listOf("pair", "pair guardian", "pair my guardian", "link guardian")) return PairIntent
         if (t in listOf("stop sharing", "stop location sharing", "stop automatic sharing")) return StopSharingIntent
         if (t in listOf("read", "read text", "read this", "read the text")) return ReadIntent
+        if (t in listOf("replay", "replay description", "replay scene description", "repeat the description")) return ReplaySceneIntent
         if (t.length < 25 && Regex("\\b(sos|emergency|help me)\\b").containsMatchIn(t)) return SosIntent
 
         guardianRx.find(t)?.let { m ->
@@ -65,7 +69,11 @@ class IntentParser(private val wakeWords: List<String>) {
         if (t.startsWith("zoom in")) return MapZoomIntent(true)
         if (t.startsWith("zoom out")) return MapZoomIntent(false)
         if (Regex("\\b(describe|what is in front|what's in front|surroundings|what do you see)\\b").containsMatchIn(t)) return DescribeIntent
-        if (t.isNotEmpty() && requireWake.not() && t.endsWith("?")) return AskIntent(t)
+        if (t.startsWith("ask ") && t.length > 4) return AskIntent(t.removePrefix("ask ").trim())
+        if (!requireWake && (t.endsWith("?") ||
+                Regex("^(what|why|when|who|how|which|can you|could you|tell me about)\\b").containsMatchIn(t))) {
+            return AskIntent(t)
+        }
         return UnknownIntent(input)
     }
 

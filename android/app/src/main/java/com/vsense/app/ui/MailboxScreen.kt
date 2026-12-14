@@ -100,15 +100,37 @@ fun MailboxScreen(user: User, modifier: Modifier = Modifier) {
 private fun MailboxLogin(
     user: User, busy: Boolean, onSubmit: (String, String, String, String, String, String, Boolean) -> Unit,
 ) {
-    var address by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf(Mailbox.savedAddress()) }
+    var pin by remember { mutableStateOf(Mailbox.savedPin()) }
+    var username by remember { mutableStateOf(Mailbox.savedUsername(user.id)) }
     var password by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf(user.name) }
     var code by remember { mutableStateOf("") }
     var create by remember { mutableStateOf(false) }
-    LabField("Mailbox HTTPS address", address) { address = it }
-    LabField("Certificate SHA-256 pin for laptop pilot", pin) { pin = it }
+    var connection by remember { mutableStateOf(false) }
+    var setupCode by remember { mutableStateOf("") }
+    var setupStatus by remember { mutableStateOf("") }
+    if (address.isBlank() && !connection) {
+        LabField("Mailbox setup code", setupCode) { setupCode = it.take(650) }
+        GhostButton("Use setup code from laptop Hub") {
+            setupStatus = runCatching {
+                Mailbox.importConnection(setupCode)
+                address = Mailbox.savedAddress()
+                pin = Mailbox.savedPin()
+                setupCode = ""
+                "Mailbox connection saved."
+            }.getOrElse { "Check the setup code or enter the connection manually." }
+        }
+        GhostButton("Enter mailbox connection manually") { connection = true }
+    }
+    if (connection) {
+        LabField("Mailbox HTTPS address", address) { address = it }
+        LabField("Certificate SHA-256 pin for laptop pilot", pin) { pin = it }
+    } else if (address.isNotBlank()) {
+        Text("Saved mailbox address")
+        GhostButton("Change mailbox connection") { connection = true }
+    }
+    if (setupStatus.isNotBlank()) Text(setupStatus)
     LabField("Online username", username) { username = it }
     OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(),
         label = { Text("Online password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())

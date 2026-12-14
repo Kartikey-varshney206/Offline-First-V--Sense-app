@@ -29,12 +29,14 @@ object Assistant {
     private var lastSceneAnswer: String? = null
     var cameraFlipRequests by mutableIntStateOf(0)
     var settingsRequested by mutableStateOf(false)
+    var radioSettingsRequested by mutableStateOf(false)
     private var stt: CommandSpeech? = null
     private var wakeListener: WakeListener? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var restart: Job? = null
     private var sos: Job? = null
     private var inference: Job? = null
+    private var radioResult: Job? = null
     private var pendingMailboxTargets: Set<String>? = null
     private var followUntil = 0L
     private var errors = 0
@@ -47,10 +49,11 @@ object Assistant {
         recognitionSession++; stt?.stop(); stt = speech
     }
     fun reset(ctx: Context) {
-        epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); pending = null
+        epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); radioResult?.cancel(); pending = null
         pendingMailboxTargets = null
         sceneRequestRunning = false; canReplayScene = false; lastSceneAnswer = null
         sosCountdown = 0; transcript = ""; reply = "Say Hey Rubix or Hey V-Sense."; mode = ""; settingsRequested = false
+        radioSettingsRequested = false
         Tts.stop()
     }
     fun tap(ctx: Context) {
@@ -244,13 +247,19 @@ object Assistant {
             is WhatsAppIntent -> { pending = intent; say("Open WhatsApp for ${intent.contact}: ${intent.message}. Yes or cancel?"); waitForFollowUp(ctx) }
             SosIntent -> startSos(ctx)
             DescribeIntent -> describe(ctx, PromptPolicy.SCENE)
+            ReplaySceneIntent -> if (canReplayScene) lastSceneAnswer?.let(::say) else say("There is no description to replay yet.")
             ReadIntent -> describe(ctx, PromptPolicy.OCR, slotOverride = "ocr")
             FlipCameraIntent -> { cameraFlipRequests++; say("Switching camera.") }
             SettingsIntent -> { settingsRequested = true; say("Settings opened.") }
+            RadioSettingsIntent -> { radioSettingsRequested = true; say("Radio setup opened.") }
             PairIntent -> { settingsRequested = true; say("Guardian settings opened. Linking needs your explicit permission; no device is paired automatically.") }
             StopSharingIntent -> { ProfilePrefs.stopSharing(); say("Automatic guardian sharing stopped.") }
             is WhereIntent -> say(SpatialMemory.where(intent.obj))
-            is AskIntent -> describe(ctx, intent.question, false)
+            is AskIntent -> {
+                val visual = Regex("^(what colou?r|what is this|what does this|how many .* (can you see|are visible))")
+                    .containsMatchIn(intent.question)
+                describe(ctx, intent.question, visual, if (visual) "vqa" else "general_chat")
+            }
             is MapGoToIntent, is MapZoomIntent -> say("Map control is available in the guardian interface.")
             is UnknownIntent -> say("Try describe, read text, where is the chair, or notify my guardian.")
         }
@@ -317,9 +326,39 @@ object Assistant {
     fun cancelScene(ctx: Context) {
         if (!sceneRequestRunning) return
         inference?.cancel()
+        radioResult?.cancel()
+        Store.currentUser?.id?.let(RadioPackets::forget)
         sceneRequestRunning = false
         say("Scene description cancelled.")
         if (wakeOn) wakeLoop(ctx)
+    }
+
+    fun resumeRadioScene(ctx: Context, profile: String) {
+        val request = RadioPackets.pending(profile) ?: return
+        radioResult?.cancel()
+        sceneRequestRunning = true
+        radioResult = scope.launch {
+            while (Store.currentUser?.id == profile && RadioPackets.pending(profile)?.id == request.id) {
+                val result = withContext(Dispatchers.IO) { RadioPackets.description(profile, request) }
+                if (result != null && Store.currentUser?.id == profile) {
+                    while (voiceBusy || Tts.isSpeaking() || sosCountdown > 0) delay(300)
+                    if (RadioPackets.pending(profile)?.id != request.id || Store.currentUser?.id != profile) break
+                    RadioPackets.forget(profile)
+                    mode = Where.HUB.name
+                    val answer = if (request.task == "ocr") result.text else PromptPolicy.concise(result.text, PromptPolicy.SCENE_WORD_LIMIT)
+                    lastSceneAnswer = answer
+                    canReplayScene = true
+                    say(answer)
+                    if (wakeOn) wakeLoop(ctx)
+                    break
+                }
+                delay(1500)
+            }
+            sceneRequestRunning = false
+            if (Store.currentUser?.id == profile && System.currentTimeMillis() / 1000 >= request.expires) {
+                say("The request expired before the Hub replied.")
+            }
+        }
     }
 
     fun replayScene() {
@@ -336,26 +375,57 @@ object Assistant {
         if (useImage && frame == null) { say("No recent camera image. Return to the camera first."); return }
         if (frame?.tooDark == true) { say("The camera view is too dark. Try better lighting or uncover the camera."); return }
         val slot = slotOverride ?: if (useImage) "scene_description" else "general_chat"
-        reply = "Checking…"
-        val scene = slot == "scene_description"
-        sceneRequestRunning = scene
+        if (RadioPackets.pending(user.id) != null) {
+            say("A request is already queued. Say cancel to replace it.")
+            return
+        }
+        val jpeg = frame?.sceneJpeg
+        val useDirect = !RadioPackets.routerless(user.id) && Orchestrator.internetUp(ctx) &&
+            !Store.forceHubOff && Store.hubConfig != null
+        reply = if (useDirect) "Contacting your Hub…" else "Preparing a Wi-Fi Direct request…"
+        if (useDirect) Tts.speak("Contacting your Hub.")
+        sceneRequestRunning = true
+        val offlineOnly = Store.offlineOnly
         inference = scope.launch {
-            val out = withContext(Dispatchers.IO) { Orchestrator.run(ctx, slot, if (scene) PromptPolicy.SCENE else prompt, frame?.jpeg) {
-                if (scene) frame?.phoneDetectionSummary
-                else if (useImage && slot != "ocr") SpatialMemory.all().filter { System.currentTimeMillis() - it.time < 3000 }.take(4)
-                    .takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "On-phone objects: ") { "${it.label} ${it.zone}" } else null
-            } }
-            sceneRequestRunning = false
-            if (Store.currentUser?.id != user.id) return@launch
-            mode = out.where.name
-            val answer = when {
-                out.where == Where.NONE -> "No model is available for that task. Check AI setup."
-                slot == "ocr" -> out.text
-                scene -> PromptPolicy.concise(out.text, PromptPolicy.SCENE_WORD_LIMIT)
-                else -> PromptPolicy.concise(out.text)
+            if (useDirect) {
+                val direct = withContext(Dispatchers.IO) { HubClient.infer(slot, prompt, jpeg, offlineOnly) }
+                if (Store.currentUser?.id != user.id) return@launch
+                if (direct.ok && !direct.detectionOnly && (!Store.offlineOnly || direct.source != "CLOUD_VIA_HUB")) {
+                    sceneRequestRunning = false
+                    mode = Where.HUB.name
+                    val answer = if (slot == "ocr") direct.text else PromptPolicy.concise(direct.text, PromptPolicy.SCENE_WORD_LIMIT)
+                    lastSceneAnswer = answer
+                    canReplayScene = true
+                    say(answer)
+                    if (wakeOn) wakeLoop(ctx)
+                    return@launch
+                }
             }
-            if (scene && out.where != Where.NONE) { lastSceneAnswer = answer; canReplayScene = true }
-            say(answer)
+            val problem = when {
+                RadioPackets.enrollment(user.id) == null -> "Set up your Hub once in Radio files."
+                RadioPackets.preferredRelay(user.id) == null -> "Choose your nearby relay once in Radio files."
+                RadioLinks.missingPermissions(ctx).isNotEmpty() -> "Allow nearby device access once in Radio files."
+                else -> null
+            }
+            if (problem != null) {
+                sceneRequestRunning = false
+                say(problem)
+            } else {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { RadioPackets.createScene(user.id, jpeg, prompt, offlineOnly || Store.offlineOnly, slot) }
+                }
+                if (Store.currentUser?.id != user.id) return@launch
+                result.onSuccess {
+                    RadioLinks.start(ctx, user.id, false)
+                    resumeRadioScene(ctx, user.id)
+                    val relay = RadioPackets.relayName(user.id) ?: "your relay"
+                    say(if (RadioLinks.connectedRelay) "Sending through $relay. I’ll read the reply when it arrives."
+                        else "Request queued. I’ll send it when $relay is nearby and read the reply when it arrives.")
+                }.onFailure {
+                    sceneRequestRunning = false
+                    say(it.message ?: "Could not queue the request.")
+                }
+            }
             if (wakeOn) wakeLoop(ctx)
         }
     }

@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -28,6 +30,7 @@ object HubClient {
     data class InferenceOutcome(
         val ok: Boolean, val text: String, val source: String, val detail: String,
         val emptyDetections: Boolean = false,
+        val detectionOnly: Boolean = false,
     )
 
     private data class Response(val code: Int, val body: String)
@@ -111,8 +114,9 @@ object HubClient {
                 val source = result.optString("source", capability.source)
                 val detail = result.optString("detail", if (ok) "Hub capability replied." else "Hub capability failed.")
                 if (ok && text.isNotBlank()) {
-                    val emptyDetections = source == "LOCAL_HUB" && result.optJSONArray("detections")?.length() == 0
-                    InferenceOutcome(true, text, source, detail, emptyDetections)
+                    val detections = result.optJSONArray("detections")
+                    val detectionOnly = source == "LOCAL_HUB" && detections != null
+                    InferenceOutcome(true, text, source, detail, detectionOnly && detections?.length() == 0, detectionOnly)
                 }
                 else InferenceOutcome(false, "", source, detail)
             }
@@ -122,6 +126,13 @@ object HubClient {
     }
 
     fun disconnect(): Boolean = Store.clearHub()
+
+    fun changeAddress(value: String) {
+        val config = Store.hubConfig ?: error("Import a Hub setup code first.")
+        val token = Store.hubToken()
+        check(token.isNotBlank()) { "Import a fresh Hub setup code." }
+        Store.setHubConfig(config.copy(endpoint = HubSecurity.validateEndpoint(value)), token)
+    }
 
     private fun localConnection(url: URL): HttpsURLConnection {
         val manager = Store.appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

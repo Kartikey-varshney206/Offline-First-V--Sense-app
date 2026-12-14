@@ -73,6 +73,23 @@ object Mailbox {
         db = Room.databaseBuilder(context, MailboxDatabase::class.java, "vsense-mailbox.db").build()
     }
 
+    fun savedAddress() = if (::secrets.isInitialized) secrets.getString("connection:address", "").orEmpty() else ""
+    fun savedPin() = if (::secrets.isInitialized) secrets.getString("connection:pin", "").orEmpty() else ""
+    fun savedUsername(profile: String) =
+        if (::secrets.isInitialized) secrets.getString("connection:username:$profile", "").orEmpty() else ""
+
+    fun saveConnection(rawAddress: String, rawPin: String) {
+        val address = endpoint(rawAddress)
+        val pin = HubSecurity.normalizePin(rawPin)
+        check(secrets.edit().putString("connection:address", address).putString("connection:pin", pin).commit())
+    }
+
+    fun importConnection(code: String) {
+        require(code.length in 24..650)
+        val value = JSONObject(String(android.util.Base64.decode(code.trim(), android.util.Base64.DEFAULT), Charsets.UTF_8))
+        saveConnection(value.getString("address"), value.getString("pin"))
+    }
+
     fun readSession(profile: String): MailboxSession? {
         if (!::secrets.isInitialized) return null
         val raw = secrets.getString(profile, null) ?: return null
@@ -173,7 +190,9 @@ object Mailbox {
         val record = JSONObject().put("endpoint", base).put("pin", pin).put("token", token)
             .put("account", account.getString("id")).put("username", account.getString("username"))
             .put("name", account.getString("name")).put("role", user.role.name)
-        check(secrets.edit().putString(user.id, record.toString()).commit())
+        check(secrets.edit().putString(user.id, record.toString())
+            .putString("connection:address", base).putString("connection:pin", pin)
+            .putString("connection:username:${user.id}", account.getString("username")).commit())
         schedule(ctx, user.id)
         withContext(Dispatchers.Main.immediate) { if (Store.currentUser?.id == user.id) activate(user.id) }
     }
