@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 import httpx
 
@@ -126,9 +127,82 @@ def instrument(adb, serial, name, role, password, endpoint, pin, stage, samples=
     result = subprocess.run([*args, RUNNER], capture_output=True, text=True, timeout=100)
     if result.returncode or "OK (1 test)" not in result.stdout or "AssumptionViolated" in result.stdout:
         diagnostics = [line for line in (result.stdout + result.stderr).splitlines() if
-                       any(pattern in line for pattern in ("Exception:", "Error:", "FAILURES", "offline", "unauthorized"))]
+                       any(pattern in line for pattern in ("Exception:", "Error:", "FAILURES", "offline", "unauthorized", "not found"))]
         raise RuntimeError(f"{role} handset {stage} failed: " + " | ".join(diagnostics[-8:]))
+    for line in result.stdout.splitlines():
+        if "Guardian accessibility labels observed:" in line:
+            print(line[line.index("Guardian accessibility labels observed:"):], flush=True)
     print(f"{role} handset {stage} passed.", flush=True)
+
+
+def run_guardian_lifecycle(args, web, sender, guardian, link, guardian_name, password, endpoint, pin):
+    def deliver(kind):
+        message = {"id": str(uuid4()), "link_id": link, "kind": kind,
+                   "body": "Synthetic lifecycle sample.", "sent_at": time.time_ns() // 1_000_000}
+        response = web.post("/messages", headers=sender, json=message)
+        response.raise_for_status()
+        return message["id"]
+
+    subprocess.run([args.adb, "-s", args.guardian, "shell", "input", "keyevent", "KEYCODE_WAKEUP"],
+                   check=True, timeout=10)
+    first = None
+    notification_verified = False
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        watch = workers.submit(instrument, args.adb, args.guardian, guardian_name, "GUARDIAN",
+                               password, endpoint, pin, "watch_background")
+        try:
+            for _ in range(65):
+                if watch.done():
+                    watch.result()
+                ready = subprocess.run(
+                    [args.adb, "-s", args.guardian, "shell", "run-as", "com.vsense.app.pilot",
+                     "cat", f"cache/guardian-lifecycle-ready-{guardian_name}"],
+                    capture_output=True, text=True, timeout=5)
+                if ready.returncode == 0 and ready.stdout.strip() == "ready":
+                    first = deliver("MESSAGE")
+                    watch.result()
+                    notification_verified = True
+                    break
+                time.sleep(.35)
+            else:
+                watch.result(timeout=20)
+                raise RuntimeError("The Guardian handset did not confirm background sync readiness.")
+        except (RuntimeError, TimeoutError) as error:
+            print(f"Background check: {error}", flush=True)
+    if first is not None:
+        receipt = web.get(f"/sent/{link}/{first}", headers=sender)
+        receipt.raise_for_status()
+        print(f"Background message reported device receipt: {receipt.json()['received_at'] is not None}.", flush=True)
+    if notification_verified:
+        print("Guardian posted a generic message notification with the app in the background.", flush=True)
+
+    subprocess.run([args.adb, "-s", args.guardian, "shell", "am", "force-stop", "com.vsense.app.pilot"],
+                   check=True, timeout=10)
+    stopped = subprocess.check_output(
+        [args.adb, "-s", args.guardian, "shell", "dumpsys", "package", "com.vsense.app.pilot"],
+        text=True, timeout=10)
+    assert "stopped=true" in stopped, "The Guardian package was not force-stopped."
+    if first is None:
+        deliver("MESSAGE")
+    second = deliver("SOS")
+    time.sleep(6)
+    before = web.get(f"/sent/{link}/{second}", headers=sender)
+    before.raise_for_status()
+    assert before.json()["received_at"] is None
+    assert len(web.get("/inbox", headers=guardian).json()["items"]) == 2
+    relaunch = subprocess.check_output(
+        [args.adb, "-s", args.guardian, "shell", "am", "start", "-W", "-n",
+         "com.vsense.app.pilot/com.vsense.app.MainActivity"],
+        text=True, timeout=15)
+    assert "Status: ok" in relaunch, "The Guardian activity did not relaunch."
+    instrument(args.adb, args.guardian, guardian_name, "GUARDIAN", password, endpoint, pin, "receive")
+    after = web.get(f"/sent/{link}/{second}", headers=sender)
+    after.raise_for_status()
+    assert after.json()["received_at"] and after.json()["acknowledged_at"]
+    print("Force-stop recovery passed. The server retained the SOS and the phone received it after manual relaunch.", flush=True)
+    instrument(args.adb, args.guardian, guardian_name, "GUARDIAN", password, endpoint, pin, "logout")
+    if not notification_verified:
+        raise RuntimeError("Force-stop recovery passed, but the background notification was not verified.")
 
 
 def run(args, state, log, database_url):
@@ -153,6 +227,10 @@ def run(args, state, log, database_url):
         invite.raise_for_status()
         accepted = web.post("/invitations/accept", headers=guardian, json={"code": invite.json()["code"]})
         accepted.raise_for_status()
+        if args.guardian_lifecycle:
+            run_guardian_lifecycle(args, web, sender, guardian, accepted.json()["id"], guardian_name,
+                                   password, endpoint, pin)
+            return
         if args.healthy_samples:
             with ThreadPoolExecutor(max_workers=1) as workers:
                 watch = workers.submit(instrument, args.adb, args.guardian, guardian_name, "GUARDIAN",
@@ -222,6 +300,8 @@ if __name__ == "__main__":
     parser.add_argument("--guardian-test-apk")
     parser.add_argument("--healthy-samples", type=int, choices=range(2, 49),
                         help="Measure healthy-network receipts with both phones connected.")
+    parser.add_argument("--guardian-lifecycle", action="store_true",
+                        help="Check Guardian background notifications and force-stop recovery using a synthetic API sender.")
     args = parser.parse_args()
     if bool(args.guardian_apk) != bool(args.guardian_test_apk):
         parser.error("Supply both Guardian APK paths.")
