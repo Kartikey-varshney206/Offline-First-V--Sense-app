@@ -183,7 +183,12 @@ class Hub:
         models = [m for m in self.storage.models() if m['active'] and m['status'] == 'READY' and body.task in m['tasks'] and (m['provider'] == 'local' or allow)]
         if received_id:
             models = [m for m in models if m['provider'] in {'local', 'nvidia'} and m['runtime'] != 'tflite_yolo']
-        if body.task == 'scene_description':
+        if received_id and body.task in {'scene_description', 'ocr', 'vqa'}:
+            # A radio request can opt into cloud processing even while its phone is offline.
+            nvidia = next((m for m in models if m['provider'] == 'nvidia'), None)
+            local = next((m for m in models if m['provider'] == 'local'), None)
+            models = [m for m in (nvidia, local) if m is not None]
+        elif body.task == 'scene_description':
             # A vision-language model can describe context. YOLO can only list objects.
             models.sort(key=lambda m: (m['runtime'] == 'tflite_yolo', m['provider'] != 'nvidia'))
         errors = []

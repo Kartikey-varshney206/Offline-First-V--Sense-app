@@ -87,7 +87,17 @@ async def serve(port, state):
                 socket.close()
 
         def connected(_listener, event):
-            asyncio.run_coroutine_threadsafe(handle(event.socket), loop)
+            try:
+                socket = event.socket
+            except OSError as exc:
+                code = getattr(exc, "winerror", None)
+                if code in (995, -2147023901):
+                    print("Windows canceled the Bluetooth connection before handing it to V-Sense. Waiting for the next attempt.",
+                          flush=True)
+                else:
+                    print(f"Windows could not open the incoming Bluetooth socket (error {code}).", flush=True)
+                return
+            asyncio.run_coroutine_threadsafe(handle(socket), loop)
 
         provider = await RfcommServiceProvider.create_async(RfcommServiceId.from_uuid(SERVICE))
         if provider is None:

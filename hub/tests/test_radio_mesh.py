@@ -4,15 +4,17 @@ import secrets
 import time
 import uuid
 
+import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from test_hub import setup
+from test_hub import cloud_model, setup
 from inference import blue_image
 from radio_mesh import OAEP, TTL, decode, encode, header
+from server import ModelCreate
 
 
-def seal_scene(capsule, jpg, *, expires=None, task="scene_description"):
+def seal_scene(capsule, jpg, *, expires=None, task="scene_description", offline_only=True):
     request = uuid.uuid4().hex
     recipient = uuid.uuid4().hex
     reply_key, key = secrets.token_bytes(32), secrets.token_bytes(32)
@@ -22,7 +24,7 @@ def seal_scene(capsule, jpg, *, expires=None, task="scene_description"):
     }).encode())
     body = {
         "ticket": capsule["ticket"], "return": recipient, "reply_key": encode(reply_key),
-        "prompt": "Describe the blue shape.", "task": task, "offline_only": True,
+        "prompt": "Describe the blue shape.", "task": task, "offline_only": offline_only,
     }
     if jpg is not None:
         body["image"] = base64.b64encode(jpg).decode()
@@ -110,3 +112,42 @@ def test_setup_code_pairs_https_and_carries_a_text_request(setup):
     assert admin.get(f"/admin/received/{file['id']}/image").status_code == 404
     assert admin.delete("/admin/devices/" + capsule["https"]["device"]).status_code == 200
     assert device.get("/api/v1/capabilities").status_code == 401
+
+
+@pytest.mark.parametrize("task,offline_only,nvidia_fails,providers", [
+    ("scene_description", False, False, ["nvidia"]),
+    ("vqa", False, True, ["nvidia", "local"]),
+    ("ocr", True, False, ["local"]),
+])
+def test_radio_vision_prefers_nvidia_and_keeps_local_fallback(setup, monkeypatch, task, offline_only, nvidia_fails, providers):
+    admin, _, hub = setup
+    local = hub.create_model(ModelCreate(name="moondream:latest", provider="local", runtime="ollama_vision", tasks=[task]))
+    nvidia = cloud_model(hub, tasks=[task], provider="nvidia", base="https://integrate.api.nvidia.com/v1",
+                         runtime="openai_chat", images=True)
+    for model in (local, nvidia):
+        model.update(status="READY", active=True)
+        hub.storage.put_model(model)
+    admin.put("/admin/policy", json={"policy": "AUTO"}).raise_for_status()
+    calls = []
+
+    def run(model, requested_task, _prompt, image, _key, allow_cloud):
+        assert requested_task == task and image == blue_image()
+        assert allow_cloud is not offline_only
+        calls.append(model["provider"])
+        if nvidia_fails and model["provider"] == "nvidia":
+            raise OSError("Simulated provider outage")
+        source = "CLOUD_VIA_HUB" if model["provider"] == "nvidia" else "LOCAL_HUB"
+        return {"ok": True, "text": "A blue image.", "source": source}
+
+    monkeypatch.setattr(hub.executors, "run", run)
+    enrollment = admin.post("/admin/mesh/enroll", json={"name": "Radio vision test"}).json()["enrollment"]
+    packet, request, _, key = seal_scene(json.loads(decode(enrollment)), blue_image(), task=task, offline_only=offline_only)
+    headers = {"X-VSense-Bridge": hub.mesh.bridge_token}
+    admin.post("/radio/exchange", headers=headers, json={"packets": [carried(packet)]}).raise_for_status()
+    assert hub.received.work_once()
+    assert calls == providers
+    reply, = admin.post("/radio/exchange", headers=headers, json={}).json()["packets"]
+    (aad, _, nonce, ciphertext, tag), _ = header(reply["jwe"])
+    body = json.loads(AESGCM(key).decrypt(decode(nonce), decode(ciphertext) + decode(tag), aad.encode()))
+    assert body["request"] == request
+    assert body["source"] == ("LOCAL_HUB" if providers[-1] == "local" else "CLOUD_VIA_HUB")
