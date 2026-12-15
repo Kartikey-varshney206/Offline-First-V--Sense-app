@@ -16,6 +16,7 @@ V-Sense is an offline-first Android assistant for blind and low-vision people. I
 | --- | --- |
 | Scene description | A voice command or camera button captures a recent frame. Online processing can use a configured provider directly on the phone. A nearby relay can carry an encrypted scene to the Windows Hub and bring the result back for text-to-speech. |
 | Offline vision | TensorFlow Lite runs YOLOv8n object detection on the phone. The laptop Hub can generate richer descriptions locally with Ollama and Moondream. |
+| Spatial memory | Ask “Where is my laptop?” for a direction in the current rear-camera view or a timestamp and direction from its last sighting within ten minutes. |
 | Guardian messages and SOS | The sender can submit over HTTPS or hand an encrypted packet to a nearby relay over Wi-Fi Direct or paired Bluetooth. The relay uploads once it has internet. The hosted mailbox delivers it to the linked Guardian and tracks receipts. |
 | Known faces | ML Kit and MobileFaceNet run on the phone against locally enrolled templates. |
 

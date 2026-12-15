@@ -91,7 +91,7 @@ class IntentParser(private val wakeWords: List<String>) {
         private val guardianRx = Regex("^$pre(?:notify|alert|tell|inform|message|text|send\\s+(?:a\\s+)?message\\s+to)\\s+(?:my\\s+)?guardians?\\b[\\s,.:!?-]*(?:(?:with|saying|that|says)\\b)?[\\s,:-]*(?:this message\\b)?[\\s,:-]*(.*)$")
         private val whatsappA = Regex("^$pre(?:send|message|text|whatsapp)\\s+(?:a\\s+)?(?:message\\s+)?(?:to\\s+)?(.*?)\\s+(?:on|via|using|through)\\s+whatsapp[\\s,:-]*(?:(?:saying|that|with|says)\\b)?[\\s,:-]*(?:this message\\b)?[\\s,:-]*(.*)$")
         private val whatsappB = Regex("^${pre}whatsapp\\s+(.+?)\\s+(?:saying|that|with|says)\\s+(.*)$")
-        private val whereRx = Regex("^(?:where (?:is|was|were) (?:the |a |my )?|did you see (?:a |the |any )?|find (?:the |a |my )?)(.+?)\\??$")
+        private val whereRx = Regex("^(?:(?:where (?:is|are|was|were)|where['’]s) (?:the |a |my )?|did you see (?:a |the |any )?|find (?:the |a |my )?)(.+?)\\??$")
         private val goTo = Regex("^(?:please\\s+)?(?:go|move|pan|fly|zoom|take me|show me|navigate)\\s+(?:over\\s+)?(?:to|towards)\\s+(.+)$")
     }
 }

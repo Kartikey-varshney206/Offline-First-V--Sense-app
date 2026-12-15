@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.SystemClock
 import android.util.Base64
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
@@ -23,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
 
 data class Det(val label: String, val score: Float, val box: RectF) {
-    val zone: String get() = if (box.centerX() < 1f / 3) "left" else if (box.centerX() > 2f / 3) "right" else "ahead"
+    val zone: String get() = SpatialQuery.zone(box.centerX())
     val elevation: String get() = if (box.centerY() < 1f / 3) "upper" else if (box.centerY() > 2f / 3) "lower" else "middle"
     /** Apparent size, NOT distance or collision risk. */
     val nearness: Float get() = (box.width() * box.height() * 3f).coerceIn(0f, 1f)
@@ -144,33 +145,44 @@ private fun overlap(a: RectF, b: RectF): Float {
 
 /** Multiple view-relative object tracks. Does not pretend that camera motion is world localization. */
 object SpatialMemory {
-    data class Mem(val id: Long, val label: String, val zone: String, val near: String, val time: Long, val confidence: Float, val box: RectF, val context: String)
+    data class Mem(val id: Long, val label: String, val zone: String, val near: String, val time: Long,
+                   val confidence: Float, val box: RectF, val context: String)
     private val items = LinkedHashMap<Long, Mem>()
+    private val lastSeenByLabel = mutableMapOf<String, SpatialQuery.Sighting>()
     private var nextId = 1L
-    const val TTL_MS = 10 * 60 * 1000L
-    @Synchronized fun update(dets: List<Det>, now: Long = System.currentTimeMillis()) {
+    private var latestFrame: SpatialQuery.Frame? = null
+
+    @Synchronized fun update(dets: List<Det>, now: Long = SystemClock.elapsedRealtime()) {
         prune(now)
+        val sightings = dets.map { SpatialQuery.Sighting(it.label, it.zone, now, it.nearness > 0.6f) }
+        latestFrame = SpatialQuery.Frame(now, sightings)
+        sightings.asReversed().forEach { lastSeenByLabel[it.label] = it }
         val used = HashSet<Long>(); val scene = dets.map { it.label }.distinct().take(6).joinToString(", ")
         for (d in dets) {
             val old = items.values.filter { it.id !in used && it.label == d.label && now - it.time < 3000 && overlap(it.box, d.box) > 0.25f }.maxByOrNull { overlap(it.box, d.box) }
             val id = old?.id ?: nextId++
-            items[id] = Mem(id, d.label, "${d.elevation} ${d.zone}", d.nearWord, now, d.score, RectF(d.box), scene); used.add(id)
+            items[id] = Mem(id, d.label, d.zone, d.nearWord, now, d.score, RectF(d.box), scene); used.add(id)
         }
-        while (items.size > 100) items.remove(items.keys.first())
+        while (items.size > 100) items.remove(items.values.minBy { it.time }.id)
     }
-    private fun prune(now: Long) { items.entries.removeAll { now - it.value.time !in 0..TTL_MS } }
-    @Synchronized fun all(now: Long = System.currentTimeMillis()): List<Mem> { prune(now); return items.values.sortedByDescending { it.time } }
-    @Synchronized fun where(label: String, now: Long = System.currentTimeMillis()): String {
+    private fun prune(now: Long) {
+        items.entries.removeAll { now - it.value.time !in 0..SpatialQuery.TTL_MS }
+        lastSeenByLabel.entries.removeAll { now - it.value.time !in 0..SpatialQuery.TTL_MS }
+    }
+    @Synchronized fun all(now: Long = SystemClock.elapsedRealtime()): List<Mem> {
         prune(now)
-        val q = label.trim().lowercase().removeSuffix("s")
-        if (q.isBlank()) return "Which object are you looking for?"
-        val matches = items.values.filter { it.label.lowercase().contains(q) || q.contains(it.label.lowercase()) }.sortedByDescending { it.time }
-        val m = matches.firstOrNull() ?: return "I have not seen a $label in the last ten minutes."
-        val sec = (now - m.time) / 1000
-        val ago = if (sec < 60) "$sec seconds" else "${sec / 60} minutes"
-        return "${if (matches.count { now - it.time < 3000 } > 1) "Several ${m.label}s seen. Latest" else m.label.replaceFirstChar { it.uppercase() }}: ${m.zone} in the camera view, $ago ago. It or the camera may have moved."
+        return items.values.sortedByDescending { it.time }
     }
-    @Synchronized fun clear() { items.clear() }
+    @Synchronized fun where(label: String, now: Long = SystemClock.elapsedRealtime()): String {
+        prune(now)
+        return SpatialQuery.answer(label, latestFrame, lastSeenByLabel.values.toList(), now)
+    }
+    @Synchronized fun endView() { latestFrame = null }
+    @Synchronized fun clear() {
+        latestFrame = null
+        lastSeenByLabel.clear()
+        items.clear()
+    }
 }
 
 /** Equal-power stereo bearing, pitch from elevation, level from apparent area; not measured depth. */

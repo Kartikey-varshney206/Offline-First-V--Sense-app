@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -124,7 +125,10 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
         fun updateFaceCamera() {
             Assistant.faceCameraVisible = has && enrollingName == null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }
-        val observer = LifecycleEventObserver { _, _ -> updateFaceCamera() }
+        val observer = LifecycleEventObserver { _, event ->
+            updateFaceCamera()
+            if (event == Lifecycle.Event.ON_PAUSE) SpatialMemory.endView()
+        }
         Assistant.enrollingFace = enrollingName != null
         lifecycle.addObserver(observer)
         updateFaceCamera()
@@ -192,7 +196,7 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
     val main = remember { Handler(Looper.getMainLooper()) }
     val audio by rememberUpdatedState(ProfilePrefs.spatialAudio)
     LaunchedEffect(Assistant.cameraFlipRequests) {
-        if (Assistant.cameraFlipRequests > 0) { front = !front; dets = emptyList(); SpatialMemory.clear(); FrameKeeper.clear(); Assistant.cameraFlipRequests = 0 }
+        if (Assistant.cameraFlipRequests > 0) { front = !front; dets = emptyList(); SpatialMemory.endView(); FrameKeeper.clear(); Assistant.cameraFlipRequests = 0 }
     }
     LaunchedEffect(downloadAttempt) {
         withContext(Dispatchers.IO) {
@@ -211,6 +215,7 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
             DisposableEffect(Unit) {
                 onDispose {
                     alive.set(false)
+                    SpatialMemory.endView()
                     analysisUseCase?.clearAnalyzer()
                     val uses = listOfNotNull(previewUseCase, analysisUseCase).toTypedArray()
                     if (uses.isNotEmpty()) provider?.unbind(*uses)
@@ -236,6 +241,7 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
                                         val now = System.currentTimeMillis()
                                         if (alive.get() && now - lastRun >= 220) {
                                             lastRun = now
+                                            val sightingTime = SystemClock.elapsedRealtime()
                                             val raw = proxy.toBitmap()
                                             val crop = proxy.cropRect
                                             var bmp = Bitmap.createBitmap(raw, crop.left, crop.top, crop.width(), crop.height())
@@ -252,9 +258,18 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
                                                 FrameKeeper.offer(bmp, now, faceEnrollment = enrollingName != null)
                                             }
                                             val aspect = bmp.width.toFloat() / bmp.height
-                                            SpatialMemory.update(found, now)
                                             bmp.recycle()
-                                            if (alive.get()) main.post { if (alive.get()) { dets = found; frameAspect = aspect; status = Detector.status } }
+                                            if (alive.get()) main.post {
+                                                if (alive.get()) {
+                                                    if (!front && enrollingName == null
+                                                        && (ctx as ComponentActivity).lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                                        SpatialMemory.update(found, sightingTime)
+                                                    }
+                                                    dets = found
+                                                    frameAspect = aspect
+                                                    status = Detector.status
+                                                }
+                                            }
                                             val prominent = found.maxByOrNull { it.nearness * it.score }
                                             if (!front && audio && prominent != null && now - lastCue > 1800 && !Tts.isSpeaking() && !Assistant.voiceBusy) {
                                                 lastCue = now; SpatialAudio.cue(prominent.box.centerX(), prominent.nearness, prominent.box.centerY())
@@ -357,7 +372,7 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
                 IconButton(onClick = { Assistant.describe(ctx, PromptPolicy.SCENE) }, enabled = !Assistant.sceneRequestRunning) {
                     Icon(Icons.Filled.Visibility, "Describe the scene", tint = Color.White)
                 }
-                IconButton(onClick = { front = !front; dets = emptyList(); SpatialMemory.clear(); FrameKeeper.clear() }) { Icon(Icons.Filled.FlipCameraAndroid, "Switch front or back camera", tint = Color.White) }
+                IconButton(onClick = { front = !front; dets = emptyList(); SpatialMemory.endView(); FrameKeeper.clear() }) { Icon(Icons.Filled.FlipCameraAndroid, "Switch front or back camera", tint = Color.White) }
                 IconButton(onClick = { Assistant.startSos(ctx) }) { Icon(Icons.Filled.Warning, "Start five-second emergency countdown", tint = VC.danger) }
             }
             Text(if (Assistant.wakeOn) "Say Hey Rubix or Hey V-Sense" else "Wake listening is off", fontSize = 12.sp, color = VC.dim)
@@ -378,7 +393,7 @@ fun MemoryPanel() {
     LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("Spatial memory", fontSize = 30.sp, fontWeight = FontWeight.Light)
-        Dim("Multiple object tracks, confidence and scene context. Ten-minute TTL. Positions refer to the camera view when seen; they do not track your movement through the world.")
+        Dim("Ask where an object is. V-Sense checks the current rear camera view, then recalls its last sighting within ten minutes. Directions are relative to the camera view.")
         Gap(12); GhostButton("Clear memory") { SpatialMemory.clear(); tick++ }
         @Suppress("UNUSED_VARIABLE") val redraw = tick
         val memory = SpatialMemory.all()
@@ -386,7 +401,7 @@ fun MemoryPanel() {
         memory.take(25).forEach { m ->
             Gap(8); VCard(Modifier.fillMaxWidth()) {
                 Text("${m.label.replaceFirstChar { it.uppercase() }} #${m.id}", fontWeight = FontWeight.Medium)
-                Dim("${m.zone} · ${(m.confidence * 100).toInt()}% · ${(System.currentTimeMillis() - m.time) / 1000}s ago")
+                Dim("${m.zone} · ${(m.confidence * 100).toInt()}% · ${(SystemClock.elapsedRealtime() - m.time) / 1000}s ago")
                 Dim("${m.near}. Nearby in view: ${m.context}")
             }
         }
