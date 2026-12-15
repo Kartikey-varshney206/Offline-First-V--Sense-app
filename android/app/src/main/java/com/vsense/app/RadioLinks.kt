@@ -44,7 +44,7 @@ object RadioLinks {
     private val rfcomm = UUID.fromString("1d7b9848-c391-4db1-9f33-c2bcec771676")
     private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     data class Peer(val address: String, val label: String, val id: String? = null, val relay: Boolean = false,
-                    val target: String? = null)
+                    val target: String? = null, val carriesGuardians: Boolean = false)
     var wifiPeers by mutableStateOf<List<Peer>>(emptyList()); private set
     var bluetoothPeers by mutableStateOf<List<Peer>>(emptyList()); private set
     var status by mutableStateOf("Radio exchange paused."); private set
@@ -66,6 +66,8 @@ object RadioLinks {
     private var nextWifi = 0L
     private var nextScan = 0L
     private var nextBluetooth = 0L
+    private var advertiseGuardianCarry = false
+    private val guardianWifiAttempts = mutableMapOf<String, Long>()
     @Volatile private var groupSocket: Closeable? = null
     @Volatile private var groupPeer: Socket? = null
     @Volatile private var bluetoothServer: BluetoothServerSocket? = null
@@ -83,38 +85,55 @@ object RadioLinks {
 
     fun missingPermissions(context: Context) = permissions().filterNot { granted(context, it) }.toTypedArray()
 
+    fun canUseRadio(context: Context) = permissions().any { granted(context, it) } || Build.VERSION.SDK_INT < 31
+
     fun start(context: Context, user: String, relay: Boolean) {
-        if (active && profile == user && carrying == relay) return
+        val guardianCarry = RadioPackets.carryGuardians(user)
+        if (active && profile == user && carrying == relay && advertiseGuardianCarry == guardianCarry) return
         stop(context)
         val app = context.applicationContext
         profile = user
         carrying = relay
+        advertiseGuardianCarry = guardianCarry
         active = true
         val wifiPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
         if (granted(app, wifiPermission)) startWifi(app)
         else status = "Grant Wi-Fi Direct permission in Radio files."
         if (Build.VERSION.SDK_INT < 31 || granted(app, Manifest.permission.BLUETOOTH_CONNECT)) startBluetooth(app)
         automation = jobScope.launch {
+            var replenish = 0L
+            nextBluetooth = SystemClock.elapsedRealtime() + 12_000
             while (isActive) {
                 val now = SystemClock.elapsedRealtime()
+                if (!relay && now >= replenish) {
+                    replenish = now + 15_000
+                    withContext(Dispatchers.IO) { runCatching { Mailbox.prepareRadio(app, user) } }
+                }
+                val guardianPending = withContext(Dispatchers.IO) { RadioPackets.hasGuardianTraffic(user) }
                 val canDiscover = currentGroup == null && wifiTask?.isActive != true && now >= nextWifi
-                if (relay) {
-                    if (canDiscover) {
-                        val localId = RadioPackets.discoveryId()
-                        val sender = wifiPeers.firstOrNull { !it.relay && it.target == localId }
-                        if (sender != null) connectWifi(sender)
-                        else if (now >= nextScan) scan(app)
+                if (canDiscover) {
+                    guardianWifiAttempts.entries.removeAll { it.value <= now }
+                    val carrier = if (guardianPending) wifiPeers.firstOrNull { it.carriesGuardians && it.address !in guardianWifiAttempts } else null
+                    val sceneSender = if (relay) wifiPeers.firstOrNull { !it.relay && it.target == RadioPackets.discoveryId() } else null
+                    if (carrier != null) {
+                        guardianWifiAttempts[carrier.address] = now + 45_000
+                        connectWifi(carrier)
+                    } else if (sceneSender != null) connectWifi(sceneSender)
+                    else if (now >= nextScan) scan(app)
+                }
+                if (now >= nextBluetooth && btClient?.isActive != true) {
+                    nextBluetooth = now + 15_000
+                    if (btTask?.isActive != true && (Build.VERSION.SDK_INT < 31 || granted(app, Manifest.permission.BLUETOOTH_CONNECT))) {
+                        startBluetooth(app)
                     }
-                    if (now >= nextBluetooth && btClient?.isActive != true) {
-                        nextBluetooth = now + 15_000
-                        val destination = RadioPackets.bluetoothHub(user)
-                        if (destination != null && withContext(Dispatchers.IO) { RadioPackets.hasRelayRequest() }) {
-                            refreshBluetooth(app)
-                            bluetoothPeers.firstOrNull { it.address == destination }?.let { connectBluetooth(app, it) }
-                        }
+                    val carrier = RadioPackets.guardianBluetooth(user).takeIf { guardianPending }
+                    val sceneHub = if (relay && carrier == null && withContext(Dispatchers.IO) { RadioPackets.hasRelayRequest() })
+                        RadioPackets.bluetoothHub(user) else null
+                    val destination = carrier ?: sceneHub
+                    if (destination != null) {
+                        refreshBluetooth(app)
+                        bluetoothPeers.firstOrNull { it.address == destination }?.let { connectBluetooth(app, it) }
                     }
-                } else if (canDiscover && now >= nextScan) {
-                    scan(app)
                 }
                 delay(2000)
             }
@@ -136,6 +155,11 @@ object RadioLinks {
         }
     }
 
+    fun restart(context: Context, user: String, relay: Boolean) {
+        stop(context)
+        start(context, user, relay)
+    }
+
     private fun listener(message: String, success: () -> Unit = {}) = object : WifiP2pManager.ActionListener {
         override fun onSuccess() = success()
         override fun onFailure(reason: Int) { status = "$message (Wi-Fi Direct status $reason)." }
@@ -151,9 +175,9 @@ object RadioLinks {
         val role = if (carrying) "r" else "s"
         val target = if (carrying) "" else RadioPackets.preferredRelay(profile)?.let { "-$it" }.orEmpty()
         val local = WifiP2pDnsSdServiceInfo.newInstance("VSense-$role-${RadioPackets.discoveryId()}$target", TYPE,
-            mapOf("v" to "1", "name" to Build.MODEL.take(24)))
+            mapOf("v" to "1", "name" to Build.MODEL.take(24), "carry" to if (advertiseGuardianCarry) "1" else "0"))
         service = local
-        fun addPeer(instance: String, address: String, label: String, advertisedName: String? = null) {
+        fun addPeer(instance: String, address: String, label: String, advertisedName: String? = null, guardianCarry: Boolean? = null) {
             if (!active || channel !== direct || address.isBlank()) return
             val match = advertisement.matchEntire(instance)
             if (match == null && !instance.equals(INSTANCE, ignoreCase = true)) return
@@ -162,7 +186,8 @@ object RadioLinks {
             val name = advertisedName?.trim()?.take(32)?.takeIf { it.isNotBlank() }
                 ?: existing?.label ?: label.ifBlank { "Nearby V-Sense phone" }
             val selected = match?.groups?.get(3)?.value?.lowercase()
-            val peer = Peer(address, name, id, match?.groupValues?.get(1)?.equals("r", true) == true, selected)
+            val peer = Peer(address, name, id, match?.groupValues?.get(1)?.equals("r", true) == true, selected,
+                guardianCarry ?: existing?.carriesGuardians ?: false)
             wifiPeers = (wifiPeers.filterNot { it.address == peer.address || (peer.id != null && it.id == peer.id) } + peer).takeLast(20)
         }
         manager.setDnsSdResponseListeners(direct, { instance, type, device ->
@@ -172,7 +197,7 @@ object RadioLinks {
             }
         }, { domain, record, device ->
             if (domain.trimEnd('.').endsWith(".$TYPE.local", ignoreCase = true) && record["v"] == "1") {
-                addPeer(domain.substringBefore('.'), device.deviceAddress, device.deviceName.orEmpty(), record["name"])
+                addPeer(domain.substringBefore('.'), device.deviceAddress, device.deviceName.orEmpty(), record["name"], record["carry"] == "1")
             }
         })
         receiver = object : BroadcastReceiver() {
@@ -399,7 +424,7 @@ object RadioLinks {
                         bluetoothExchange(user, socket, true)
                     }
                 }
-                status = "Bluetooth exchange finished. A new scene must first leave by Wi-Fi Direct."
+                status = "Bluetooth exchange finished. Guardian delivery is confirmed in the mailbox."
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -431,6 +456,7 @@ object RadioLinks {
         listOf(groupSocket, groupPeer, bluetoothServer, bluetoothIn, bluetoothOut).forEach { it?.closeSafely() }
         closeWifi(context)
         nextWifi = 0; nextScan = 0; nextBluetooth = 0
+        guardianWifiAttempts.clear()
         bluetoothPeers = emptyList()
         status = "Radio exchange paused."
     }

@@ -34,11 +34,16 @@ class MainActivity : ComponentActivity() {
             VSenseTheme {
                 val user = Store.currentUser
                 LaunchedEffect(user?.id) {
+                    if (user != null && RadioPackets.activeProfile()?.let { it != user.id } == true) {
+                        RadioSessionService.stop(this@MainActivity)
+                    }
                     Mailbox.activate(user?.id)
                     if (user?.role == Role.BLIND) Assistant.resumeRadioScene(this@MainActivity, user.id)
-                    if (user != null && RadioLinks.missingPermissions(this@MainActivity).isEmpty() &&
+                    if (user != null && RadioLinks.canUseRadio(this@MainActivity) &&
                         ((user.role == Role.BLIND && RadioPackets.preferredRelay(user.id) != null) ||
-                            (user.role == Role.GUARDIAN && RadioPackets.autoCarry(user.id)))) {
+                            (user.role == Role.GUARDIAN && RadioPackets.autoCarry(user.id)) ||
+                            RadioPackets.carryGuardians(user.id) ||
+                            (user.role == Role.BLIND && Mailbox.active?.let(Mailbox::radioReady) == true))) {
                         RadioSessionService.start(this@MainActivity)
                     }
                     Mailbox.active?.let {

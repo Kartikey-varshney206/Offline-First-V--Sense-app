@@ -29,22 +29,29 @@ fun RadioFilesScreen(user: User) {
     var editing by remember(user.id) { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    var preferRelay by remember(user.id) { mutableStateOf(RadioPackets.routerless(user.id)) }
+    var carryGuardian by remember(user.id) { mutableStateOf(RadioPackets.carryGuardians(user.id)) }
+    var cloudAddress by remember(user.id) { mutableStateOf(Mailbox.radioCloudAddress(user.id)) }
+    var editCloud by remember(user.id) { mutableStateOf(false) }
+    var showBluetooth by remember(user.id) { mutableStateOf(false) }
+    var guardianBluetooth by remember(user.id) { mutableStateOf(RadioPackets.guardianBluetooth(user.id)) }
+    var enableSceneCarry by remember(user.id) { mutableStateOf(false) }
 
     fun startRadio() {
-        if (relay) {
+        if (relay && enableSceneCarry) {
             RadioPackets.setAutoCarry(user.id, true)
             carry = true
         }
+        enableSceneCarry = false
         if (!RadioSessionService.start(ctx)) message = "V-Sense could not start the radio service. Reopen this screen and try again."
     }
 
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (RadioLinks.missingPermissions(ctx).isEmpty()) startRadio()
+        if (RadioLinks.canUseRadio(ctx)) startRadio()
         else message = "Allow nearby device access to connect by radio."
     }
 
-    fun enable() {
+    fun enable(forScenes: Boolean = false) {
+        enableSceneCarry = forScenes
         val missing = RadioLinks.missingPermissions(ctx)
         if (missing.isEmpty()) startRadio() else permissions.launch(missing)
     }
@@ -52,9 +59,60 @@ fun RadioFilesScreen(user: User) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if (relay) "Radio relay" else "Radio files", style = MaterialTheme.typography.headlineSmall)
+        Text("Guardian alerts", style = MaterialTheme.typography.titleLarge)
+        Dim("Nearby phones exchange encrypted alerts by Wi-Fi Direct or paired Bluetooth. A relay uploads them to the Guardian mailbox when it has internet.")
+        if (!relay && !RadioLinks.active) GradientButton("Enable nearby alert delivery") { enable() }
+        SwitchRow("Carry Guardian alerts for nearby people", carryGuardian) { enabled ->
+            if (RadioPackets.setCarryGuardians(user.id, enabled)) {
+                carryGuardian = enabled
+                if (enabled) {
+                    enable()
+                    if (RadioPackets.guardianUploads(user.id).isNotEmpty()) Mailbox.scheduleRadioUpload(ctx, user.id)
+                } else if (!relay || carry) RadioSessionService.start(ctx)
+                else RadioSessionService.stop(ctx)
+            }
+        }
+        if (carryGuardian) {
+            val configured = Mailbox.supportsRadioEndpoint(Mailbox.radioCloudAddress(user.id))
+            if (!configured || editCloud) {
+                OutlinedTextField(cloudAddress, { cloudAddress = it.take(300) }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Hosted Guardian mailbox address") })
+                GhostButton("Save mailbox address") {
+                    message = runCatching {
+                        Mailbox.saveRadioCloudAddress(user.id, cloudAddress)
+                        if (RadioPackets.guardianUploads(user.id).isNotEmpty()) Mailbox.scheduleRadioUpload(ctx, user.id)
+                        editCloud = false
+                        "Mailbox address saved."
+                    }.getOrElse { it.message ?: "Check the mailbox address." }
+                }
+            } else GhostButton("Change hosted mailbox address") { editCloud = true }
+        }
+        GhostButton(if (showBluetooth) "Hide Bluetooth fallback" else "Set up Bluetooth fallback") {
+            showBluetooth = !showBluetooth
+            if (showBluetooth) RadioLinks.refreshBluetooth(ctx)
+        }
+        if (showBluetooth) {
+            Dim("Pair a nearby V-Sense phone once in Android settings. You can then save it as a fallback relay.")
+            GhostButton("Open Android Bluetooth pairing") { ctx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            GhostButton("Refresh paired phones") { RadioLinks.refreshBluetooth(ctx) }
+            RadioLinks.bluetoothPeers.forEach { peer ->
+                if (guardianBluetooth == peer.address) {
+                    Text("Saved Bluetooth relay: ${peer.label}")
+                    GhostButton("Forget Bluetooth relay") {
+                        RadioPackets.saveGuardianBluetooth(user.id, null)
+                        guardianBluetooth = null
+                    }
+                } else GhostButton("Use ${peer.label} as Bluetooth relay") {
+                    RadioPackets.saveGuardianBluetooth(user.id, peer.address)
+                    guardianBluetooth = peer.address
+                    message = "Bluetooth relay saved."
+                }
+            }
+        }
+        Text("Scene requests", style = MaterialTheme.typography.titleLarge)
         if (relay) {
             Dim("Choose the paired laptop once. V-Sense forwards requests and brings back replies while the relay is on.")
-            if (!carry || !RadioLinks.active) GradientButton("Turn on relay") { enable() }
+            if (!carry || !RadioLinks.active) GradientButton("Turn on the scene relay") { enable(forScenes = true) }
             if (RadioLinks.active && RadioLinks.carrying) {
                 Text(if (hubAddress == null) "Choose your laptop" else "Relay is on")
                 val selected = RadioLinks.bluetoothPeers.firstOrNull { it.address == hubAddress }
@@ -74,7 +132,7 @@ fun RadioFilesScreen(user: User) {
                 GhostButton("Turn off relay") {
                     RadioPackets.setAutoCarry(user.id, false)
                     carry = false
-                    RadioSessionService.stop(ctx)
+                    if (carryGuardian) RadioSessionService.start(ctx) else RadioSessionService.stop(ctx)
                 }
             }
         } else {
@@ -113,12 +171,8 @@ fun RadioFilesScreen(user: User) {
             }
             if (savedName != null) GhostButton("Forget saved relay") {
                 RadioPackets.clearRelay(user.id)
-                RadioSessionService.stop(ctx)
+                if (RadioLinks.active) RadioLinks.restart(ctx, user.id, false)
                 savedName = null
-            }
-            SwitchRow("Prefer Wi-Fi Direct even when online", preferRelay) {
-                RadioPackets.setRouterless(user.id, it)
-                preferRelay = it
             }
         }
         Text(if (RadioLinks.active) RadioLinks.status else "Radio paused",

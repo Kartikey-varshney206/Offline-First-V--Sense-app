@@ -193,8 +193,8 @@ private fun SenderMailbox(session: MailboxSession, links: List<MailboxLink>, bus
         OutlinedTextField(message, { message = it.take(2000) }, Modifier.fillMaxWidth(), label = { Text("Message to ${selected.name}") })
         GradientButton("Send to ${selected.name}", enabled = !busy && message.isNotBlank()) {
             run {
-                val queued = Mailbox.enqueue(context, session, "MESSAGE", message, setOf(selected.id))
-                if (queued > 0) { message = ""; "Message queued." } else "That guardian is no longer linked."
+                val queued = Mailbox.enqueue(context, session, "MESSAGE", message, setOf(selected.id), radio = true)
+                if (queued > 0) { message = ""; "Message queued for a nearby relay." } else "That guardian is no longer linked."
             }
         }
     }
@@ -206,7 +206,8 @@ private fun SenderMailbox(session: MailboxSession, links: List<MailboxLink>, bus
         VCard {
             Text("${if (row.kind == "SOS") "SOS to" else "Message to"} ${row.recipient}")
             Dim(when (row.status) {
-                "QUEUED" -> "Queued"
+                "QUEUED", "ONLINE_PILOT_QUEUED" -> "Queued"
+                "RADIO_QUEUED" -> "Queued for radio delivery. No cloud receipt yet."
                 "SERVER_ACCEPTED" -> "Accepted by server"
                 "RECEIVED" -> "Received on Guardian device"
                 "ACKNOWLEDGED" -> "Acknowledged by Guardian"

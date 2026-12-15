@@ -80,10 +80,6 @@ fun BlindApp(onLogout: () -> Unit) {
                     0 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
                         ProfileOptions()
                         Gap(12)
-                        HubConnectionCard()
-                        Gap(12)
-                        ConnectionCheck()
-                        Gap(12)
                         ActivityPanel()
                         Gap(12)
                         GhostButton("Run first-time setup again") { ProfilePrefs.setupDone = false; ProfilePrefs.save() }
@@ -102,62 +98,6 @@ fun BlindApp(onLogout: () -> Unit) {
 }
 
 @Composable
-fun HubConnectionCard() {
-    val scope = rememberCoroutineScope()
-    val config = Store.hubConfig
-    var endpoint by remember(config?.endpoint) { mutableStateOf(config?.endpoint.orEmpty()) }
-    var pin by remember { mutableStateOf("") }
-    var invitation by remember { mutableStateOf("") }
-    var manual by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf("") }
-    VCard(Modifier.fillMaxWidth()) {
-        Text("Hub network address", fontSize = 25.sp, fontWeight = FontWeight.Light)
-        if (config == null) {
-            Dim("A Hub setup code in Radio files fills in your address, certificate and access details.")
-            GhostButton(if (manual) "Hide manual setup" else "Manual pairing") { manual = !manual }
-        } else {
-            Dim("Update this only if the same laptop gets a different address. A new laptop or certificate needs a fresh Hub setup code.")
-        }
-        if (config != null || manual) {
-            OutlinedTextField(endpoint, { endpoint = it }, Modifier.fillMaxWidth(),
-                label = { Text("Hub address (https://private-ip:8766)") }, singleLine = true)
-        }
-        if (config != null) {
-            GradientButton("Save Hub address", enabled = !busy && endpoint.trim() != config.endpoint) {
-                result = runCatching { HubClient.changeAddress(endpoint); "Hub address saved." }
-                    .getOrElse { it.message ?: "Check the Hub address." }
-            }
-            GradientButton("Test Hub connection", enabled = !busy) {
-                busy = true
-                scope.launch {
-                    val response = withContext(Dispatchers.IO) { HubClient.capabilities() }
-                    result = if (response.ok) "Hub reachable." else response.detail
-                    busy = false
-                }
-            }
-        } else if (manual) {
-            OutlinedTextField(pin, { pin = it }, Modifier.fillMaxWidth(),
-                label = { Text("Server certificate SHA-256 pin") }, singleLine = true)
-            OutlinedTextField(invitation, { invitation = it }, Modifier.fillMaxWidth(),
-                label = { Text("One-use pairing invitation") }, singleLine = true)
-            GradientButton(if (busy) "Pairing…" else "Pair with invitation", enabled = !busy) {
-                busy = true
-                scope.launch {
-                    val response = withContext(Dispatchers.IO) {
-                        HubClient.pair(endpoint, pin, invitation, android.os.Build.MODEL)
-                    }
-                    result = response.detail
-                    if (response.ok) invitation = ""
-                    busy = false
-                }
-            }
-        }
-        if (result.isNotBlank()) Text(result, fontSize = 14.sp)
-    }
-}
-
-@Composable
 fun VisionScreen(onSettings: () -> Unit = {}) {
     val ctx = LocalContext.current
     var has by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
@@ -167,58 +107,22 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
     var status by remember { mutableStateOf(Detector.status) }
     var frameAspect by remember { mutableFloatStateOf(3f / 4f) }
     var network by remember { mutableStateOf(Orchestrator.internetUp(ctx)) }
-    val hub = Store.hubConfig
-    val relay = Store.relayUrl
-    val guardians = Store.linksOfBlind(Store.currentUser?.id.orEmpty()).map { it.guardianId }.distinct()
+    val profile = Store.currentUser?.id
     val onlineMailbox = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
     val onlineIndexFlow = remember(onlineMailbox?.scope) {
         onlineMailbox?.let { Mailbox.db.mailbox().observeIndex(it.scope) } ?: kotlinx.coroutines.flow.flowOf(null)
     }
     val onlineIndex by onlineIndexFlow.collectAsState(initial = null)
     val onlineCount = remember(onlineIndex?.links) { Mailbox.links(onlineIndex?.links ?: "[]").size }
-    val hubBadge by produceState("Checking Hub" to VC.orange, hub, Store.offlineOnly, Store.forceHubOff) {
-        val offline = Store.offlineOnly
-        if (hub == null || Store.forceHubOff) {
-            value = "Hub disconnected" to VC.danger
-            return@produceState
-        }
-        while (true) {
-            val snapshot = withContext(Dispatchers.IO) { HubClient.capabilities().snapshot }
-            val cloudTasks = snapshot?.capabilities.orEmpty().filter { it.source == "CLOUD_VIA_HUB" }.map { it.task }.toSet()
-            value = when {
-                snapshot == null -> "Hub unreachable" to VC.danger
-                offline || snapshot.policy != "AUTO" -> "Hub · local only" to VC.orange
-                HubClient.onlineSceneDegraded(hub) || !cloudTasks.containsAll(setOf("scene_description", "ocr", "vqa", "general_chat")) ->
-                    "Hub · limited AI" to VC.orange
-                else -> "Hub connected" to VC.ok
-            }
-            delay(10000)
-        }
+    val hubBadge = when {
+        RadioLinks.connectedRelay -> "Scene relay connected" to VC.ok
+        profile?.let(RadioPackets::preferredRelay) != null -> "Scene relay saved" to VC.orange
+        else -> "Scene relay setup needed" to VC.orange
     }
-    val guardianBadge by produceState("Checking guardians" to VC.orange, relay, guardians, onlineMailbox?.scope, onlineCount) {
-        if (onlineMailbox != null) {
-            value = if (onlineCount == 0) "No online guardians linked" to VC.orange else
-                "Guardian mailbox · $onlineCount linked" to VC.ok
-            return@produceState
-        }
-        if (guardians.isEmpty() || relay.isBlank()) {
-            value = if (guardians.isEmpty()) "No linked guardians" to VC.danger else "Guardian relay not set" to VC.danger
-            return@produceState
-        }
-        while (true) {
-            val online = withContext(Dispatchers.IO) {
-                val results = guardians.chunked(32).map { Relay.onlineGuardians(relay, it) }
-                if (results.any { it == null }) null else results.filterNotNull().flatten().toSet()
-            }
-            val count = guardians.count { it in online.orEmpty() }
-            value = when {
-                online == null -> "Guardian relay unreachable" to VC.danger
-                count == 0 -> "Guardians offline" to VC.danger
-                count < guardians.size -> "$count of ${guardians.size} guardians online" to VC.orange
-                else -> "$count of ${guardians.size} guardians online" to VC.ok
-            }
-            delay(3000)
-        }
+    val guardianBadge = when {
+        onlineCount == 0 -> "No Guardian mailbox links" to VC.orange
+        RadioLinks.active -> "Guardian radio ready · $onlineCount linked" to VC.ok
+        else -> "Guardian radio paused · $onlineCount linked" to VC.orange
     }
     var downloadAttempt by remember { mutableIntStateOf(0) }
     val main = remember { Handler(Looper.getMainLooper()) }

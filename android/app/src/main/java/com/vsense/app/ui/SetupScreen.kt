@@ -67,7 +67,7 @@ fun SetupScreen(user: User, onDone: () -> Unit) {
             if (permissions.isNotEmpty()) launcher.launch(permissions.toTypedArray())
         }
         Gap(6); Dim(permissionStatus)
-        Gap(20); ConnectionCheck()
+        if (user.role == Role.ADMIN) { Gap(20); ConnectionCheck() }
         Gap(22)
         GradientButton("Save setup and continue", Modifier.fillMaxWidth()) { ProfilePrefs.save(); onDone() }
         Gap(12)
@@ -94,7 +94,6 @@ fun ProfileOptions(startServices: Boolean = true) {
         }
         Dim(if (Store.offlineOnly) "Offline-only mode blocks network speech and cloud/provider calls. Install on-device speech packs or deliberately enable online mode below." else "On-device speech is preferred. A system recognizer may send speech to its provider if you enable network speech. This is a battery-using prototype, not a low-power keyword engine.")
         SwitchRow("Spatial stereo audio cues", ProfilePrefs.spatialAudio) { ProfilePrefs.spatialAudio = it; persistAndSync() }
-        SwitchRow("Attach last camera snapshot to SOS", Store.shareFrameOnSos) { Store.shareFrameOnSos = it; persistAndSync() }
         Gap(14); Text("AI network policy", fontSize = 25.sp, fontWeight = FontWeight.Light)
         SwitchRow("Allow online AI processing", !Store.offlineOnly) {
             Store.offlineOnly = !it

@@ -6,6 +6,7 @@ package com.vsense.app
  */
 sealed class VoiceIntent
 data class NotifyGuardianIntent(val message: String) : VoiceIntent()
+object DictateGuardianIntent : VoiceIntent()
 data class WhatsAppIntent(val contact: String, val message: String) : VoiceIntent()
 data class MapGoToIntent(val place: String) : VoiceIntent()
 data class MapZoomIntent(val zoomIn: Boolean) : VoiceIntent()
@@ -56,11 +57,13 @@ class IntentParser(private val wakeWords: List<String>) {
         if (t in listOf("stop sharing", "stop location sharing", "stop automatic sharing")) return StopSharingIntent
         if (t in listOf("read", "read text", "read this", "read the text")) return ReadIntent
         if (t in listOf("replay", "replay description", "replay scene description", "repeat the description")) return ReplaySceneIntent
-        if (t.length < 25 && Regex("\\b(sos|emergency|help me)\\b").containsMatchIn(t)) return SosIntent
+        if ((t.length < 25 && Regex("\\b(sos|emergency|help me)\\b").containsMatchIn(t)) ||
+            t.trimEnd('.', '!') in setOf("i fell", "i have fallen", "i've fallen")) return SosIntent
 
         guardianRx.find(t)?.let { m ->
             val msg = clean(m.groupValues[1])
             if (msg.isNotEmpty()) return NotifyGuardianIntent(msg)
+            return DictateGuardianIntent
         }
         whatsappA.find(t)?.let { m -> return WhatsAppIntent(clean(m.groupValues[1]), clean(m.groupValues[2])) }
         whatsappB.find(t)?.let { m -> return WhatsAppIntent(clean(m.groupValues[1]), clean(m.groupValues[2])) }
@@ -81,7 +84,7 @@ class IntentParser(private val wakeWords: List<String>) {
 
     companion object {
         private val pre = "(?:please\\s+|can you\\s+|could you\\s+|kindly\\s+)*"
-        private val guardianRx = Regex("^$pre(?:notify|alert|tell|inform|message|text)\\s+(?:my\\s+)?guardians?\\b[\\s,:-]*(?:(?:with|saying|that|says)\\b)?[\\s,:-]*(?:this message\\b)?[\\s,:-]*(.*)$")
+        private val guardianRx = Regex("^$pre(?:notify|alert|tell|inform|message|text|send\\s+(?:a\\s+)?message\\s+to)\\s+(?:my\\s+)?guardians?\\b[\\s,.:!?-]*(?:(?:with|saying|that|says)\\b)?[\\s,:-]*(?:this message\\b)?[\\s,:-]*(.*)$")
         private val whatsappA = Regex("^$pre(?:send|message|text|whatsapp)\\s+(?:a\\s+)?(?:message\\s+)?(?:to\\s+)?(.*?)\\s+(?:on|via|using|through)\\s+whatsapp[\\s,:-]*(?:(?:saying|that|with|says)\\b)?[\\s,:-]*(?:this message\\b)?[\\s,:-]*(.*)$")
         private val whatsappB = Regex("^${pre}whatsapp\\s+(.+?)\\s+(?:saying|that|with|says)\\s+(.*)$")
         private val whereRx = Regex("^(?:where (?:is|was|were) (?:the |a |my )?|did you see (?:a |the |any )?|find (?:the |a |my )?)(.+?)\\??$")

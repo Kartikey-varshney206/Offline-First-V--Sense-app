@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 
+val guardianMailboxUrl = providers.gradleProperty("vsenseGuardianMailboxUrl").orElse("").get().trim().trimEnd('/')
+require(guardianMailboxUrl.isEmpty() || guardianMailboxUrl.matches(Regex("https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?"))) {
+    "vsenseGuardianMailboxUrl must be an HTTPS origin without a path or credentials."
+}
+
 android {
     namespace = "com.vsense.app"
     compileSdk = 34
@@ -12,8 +17,9 @@ android {
         applicationId = "com.vsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.6.0-radio-pilot"
+        versionCode = 9
+        versionName = "0.7.0-guardian-radio-pilot"
+        buildConfigField("String", "GUARDIAN_MAILBOX_URL", "\"$guardianMailboxUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -38,6 +44,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"

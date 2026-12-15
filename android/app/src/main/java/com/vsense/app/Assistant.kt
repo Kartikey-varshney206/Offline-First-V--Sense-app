@@ -35,6 +35,7 @@ object Assistant {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var restart: Job? = null
     private var sos: Job? = null
+    private var dictatingGuardian = false
     private var inference: Job? = null
     private var radioResult: Job? = null
     private var pendingMailboxTargets: Set<String>? = null
@@ -49,7 +50,7 @@ object Assistant {
         recognitionSession++; stt?.stop(); stt = speech
     }
     fun reset(ctx: Context) {
-        epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); radioResult?.cancel(); pending = null
+        epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); radioResult?.cancel(); pending = null; dictatingGuardian = false
         pendingMailboxTargets = null
         sceneRequestRunning = false; canReplayScene = false; lastSceneAnswer = null
         sosCountdown = 0; transcript = ""; reply = "Say Hey Rubix or Hey V-Sense."; mode = ""; settingsRequested = false
@@ -210,8 +211,20 @@ object Assistant {
                 cancelScene(ctx)
                 return
             }
-            pending = null; cancelSos(); Tts.stop(); if (wakeOn) wakeLoop(ctx); return
+            val cancellingMessage = pending != null || dictatingGuardian
+            pending = null
+            dictatingGuardian = false
+            Tts.stop()
+            if (sos?.isActive == true) cancelSos() else if (cancellingMessage) say("Cancelled.")
+            if (wakeOn) wakeLoop(ctx)
+            return
         }
+        if (dictatingGuardian && SystemClock.elapsedRealtime() <= followUntil) {
+            dictatingGuardian = false
+            if (clean.isNotBlank()) confirmGuardian(ctx, NotifyGuardianIntent(clean))
+            return
+        }
+        dictatingGuardian = false
         pending?.let { action ->
             when {
                 Regex("^(no|cancel|stop|don't send|dont send)[.!]?$", RegexOption.IGNORE_CASE).matches(low) -> { pending = null; say("Cancelled.") }
@@ -222,27 +235,11 @@ object Assistant {
             return
         }
         when (val intent = parser().parse(clean)) {
-            is NotifyGuardianIntent -> {
-                val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
-                if (account != null) {
-                    scope.launch {
-                        val available = Mailbox.linked(account)
-                        if (Store.currentUser?.id != account.profile || pending != null) return@launch
-                        if (available.isEmpty()) say("No online guardians are linked. Open Online guardians in settings.")
-                        else {
-                            pendingMailboxTargets = available.map { it.id }.toSet()
-                            pending = intent
-                            say("Send to ${available.joinToString { it.name }}: ${intent.message}. Yes or cancel?")
-                            waitForFollowUp(ctx)
-                        }
-                    }
-                    return
-                }
-                pendingMailboxTargets = null
-                val count = Delivery.recipients(Store.currentUser?.id ?: "").size
-                if (count == 0) say("No guardian is allowed to receive messages. Check guardian settings.") else {
-                    pending = intent; say("Send to $count guardians: ${intent.message}. Yes or cancel?"); waitForFollowUp(ctx)
-                }
+            is NotifyGuardianIntent -> confirmGuardian(ctx, intent)
+            DictateGuardianIntent -> {
+                dictatingGuardian = true
+                say("What should I tell your guardian?")
+                waitForFollowUp(ctx)
             }
             is WhatsAppIntent -> { pending = intent; say("Open WhatsApp for ${intent.contact}: ${intent.message}. Yes or cancel?"); waitForFollowUp(ctx) }
             SosIntent -> startSos(ctx)
@@ -264,10 +261,30 @@ object Assistant {
             is UnknownIntent -> say("Try describe, read text, where is the chair, or notify my guardian.")
         }
     }
+
+    private fun confirmGuardian(ctx: Context, intent: NotifyGuardianIntent) {
+        val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
+        if (account == null) {
+            say("Set up your Guardian mailbox once to send messages through nearby relays.")
+            return
+        }
+        scope.launch {
+            val available = Mailbox.linked(account)
+            if (Store.currentUser?.id != account.profile || pending != null) return@launch
+            if (available.isEmpty()) say("No guardians are linked. Open Guardian mailbox in settings.")
+            else {
+                pendingMailboxTargets = available.map { it.id }.toSet()
+                pending = intent
+                say("Send to ${available.joinToString { it.name }}: ${intent.message}. Yes or cancel?")
+                waitForFollowUp(ctx)
+            }
+        }
+    }
+
     private fun waitForFollowUp(ctx: Context) {
         restart?.cancel()
         followUntil = SystemClock.elapsedRealtime() + 20000
-        restart = scope.launch { wakeListener?.stopAndAwait(); wakeArmed = false; delay(450); while (Tts.isSpeaking()) delay(150); if (pending != null && !listening) listenOnce(ctx, false) }
+        restart = scope.launch { wakeListener?.stopAndAwait(); wakeArmed = false; delay(450); while (Tts.isSpeaking()) delay(150); if ((pending != null || dictatingGuardian) && !listening) listenOnce(ctx, false) }
     }
     fun confirmButton(ctx: Context, yes: Boolean) {
         val action = pending ?: return; pending = null
@@ -280,14 +297,9 @@ object Assistant {
             is NotifyGuardianIntent -> {
                 val targets = pendingMailboxTargets
                 pendingMailboxTargets = null
-                if (targets != null) {
-                    val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
-                    if (account == null) say("Online mailbox is signed out. Message was not sent.")
-                    else scope.launch { queueOnline(ctx, account, "MESSAGE", action.message, targets) }
-                } else {
-                    Delivery.send(ctx, "MESSAGE", action.message, false)
-                    say("Message queued. Delivery status is in your guardian activity.")
-                }
+                val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
+                if (account == null || targets == null) say("Guardian mailbox is signed out. Message was not sent.")
+                else scope.launch { queueGuardian(ctx, account, "MESSAGE", action.message, targets) }
             }
             is WhatsAppIntent -> say(WhatsApp.open(ctx, action.contact, action.message))
             else -> Unit
@@ -301,22 +313,22 @@ object Assistant {
             for (i in 5 downTo 1) { sosCountdown = i; delay(1000) }
             sosCountdown = 0; Haptics.buzz(ctx, 300)
             val account = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
-            if (account != null) queueOnline(ctx, account, "SOS", "Emergency alert from ${account.name}")
-            else {
-                Delivery.send(ctx, "SOS", "Emergency alert from ${Store.currentUser?.name}", true)
-                say("Emergency queued. Delivery depends on a connection to your guardians.")
-            }
+            if (account != null) queueGuardian(ctx, account, "SOS", "Emergency alert from ${account.name}")
+            else say("Emergency alert could not be sent. No Guardian mailbox is set up.")
         }
         if (wakeOn) wakeLoop(ctx)
     }
     fun cancelSos() { if (sos?.isActive == true) { sos?.cancel(); sosCountdown = 0; say("Emergency cancelled.") } }
 
-    private suspend fun queueOnline(ctx: Context, session: MailboxSession, kind: String, text: String, only: Set<String>? = null) {
+    private suspend fun queueGuardian(ctx: Context, session: MailboxSession, kind: String, text: String, only: Set<String>? = null) {
         try {
-            val queued = Mailbox.enqueue(ctx, session, kind, text, only)
-            if (Store.currentUser?.id == session.profile) say(if (queued == 0) "No online guardian is linked. Nothing was sent."
-                else if (kind == "SOS") "Emergency queued. Check Online guardians for delivery status."
-                else "Message queued. Check Online guardians for delivery status.")
+            val queued = Mailbox.enqueue(ctx, session, kind, text, only, radio = true)
+            if (Store.currentUser?.id == session.profile) say(when {
+                queued == 0 -> "No guardians are linked. Nothing was sent."
+                !RadioLinks.canUseRadio(ctx) -> "Alert saved. Allow nearby device access in Radio files to send it."
+                kind == "SOS" -> "Emergency alert queued for a nearby relay. Delivery is not confirmed."
+                else -> "Message queued for a nearby relay. Delivery is not confirmed."
+            })
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -380,27 +392,10 @@ object Assistant {
             return
         }
         val jpeg = frame?.sceneJpeg
-        val useDirect = !RadioPackets.routerless(user.id) && Orchestrator.internetUp(ctx) &&
-            !Store.forceHubOff && Store.hubConfig != null
-        reply = if (useDirect) "Contacting your Hub…" else "Preparing a Wi-Fi Direct request…"
-        if (useDirect) Tts.speak("Contacting your Hub.")
+        reply = "Preparing a Wi-Fi Direct request…"
         sceneRequestRunning = true
         val offlineOnly = Store.offlineOnly
         inference = scope.launch {
-            if (useDirect) {
-                val direct = withContext(Dispatchers.IO) { HubClient.infer(slot, prompt, jpeg, offlineOnly) }
-                if (Store.currentUser?.id != user.id) return@launch
-                if (direct.ok && !direct.detectionOnly && (!Store.offlineOnly || direct.source != "CLOUD_VIA_HUB")) {
-                    sceneRequestRunning = false
-                    mode = Where.HUB.name
-                    val answer = if (slot == "ocr") direct.text else PromptPolicy.concise(direct.text, PromptPolicy.SCENE_WORD_LIMIT)
-                    lastSceneAnswer = answer
-                    canReplayScene = true
-                    say(answer)
-                    if (wakeOn) wakeLoop(ctx)
-                    return@launch
-                }
-            }
             val problem = when {
                 RadioPackets.enrollment(user.id) == null -> "Set up your Hub once in Radio files."
                 RadioPackets.preferredRelay(user.id) == null -> "Choose your nearby relay once in Radio files."
@@ -416,7 +411,7 @@ object Assistant {
                 }
                 if (Store.currentUser?.id != user.id) return@launch
                 result.onSuccess {
-                    RadioLinks.start(ctx, user.id, false)
+                    RadioSessionService.start(ctx)
                     resumeRadioScene(ctx, user.id)
                     val relay = RadioPackets.relayName(user.id) ?: "your relay"
                     say(if (RadioLinks.connectedRelay) "Sending through $relay. I’ll read the reply when it arrives."

@@ -37,6 +37,12 @@ class IntentParserTest {
 
     @Test fun sos() {
         assertTrue(p.parse("rubix emergency") is SosIntent)
+        assertEquals(SosIntent, p.parse("Hey Rubix, I fell!", requireWake = true))
+    }
+
+    @Test fun sendGuardianMessageWithAndWithoutDictation() {
+        assertEquals(DictateGuardianIntent, p.parse("Send a message to my guardian."))
+        assertEquals(NotifyGuardianIntent("i need help"), p.parse("Send a message to my guardian saying I need help"))
     }
 
     @Test fun politeDescriptionWithOrWithoutWakeWord() {

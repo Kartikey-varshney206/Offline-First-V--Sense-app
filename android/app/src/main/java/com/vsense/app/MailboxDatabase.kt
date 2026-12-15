@@ -48,6 +48,12 @@ interface MailboxDao {
     @Query("SELECT * FROM MailboxOutgoing WHERE scope=:scope AND status NOT IN ('EXPIRED', 'FAILED', 'REVOKED') AND (acknowledgedAt IS NULL OR snapshot IS NOT NULL) ORDER BY sentAt LIMIT 100")
     suspend fun pending(scope: String): List<MailboxOutgoing>
 
+    @Query("SELECT * FROM MailboxOutgoing WHERE scope=:scope AND status='RADIO_QUEUED' ORDER BY (kind='SOS') DESC, sentAt LIMIT 100")
+    suspend fun radioPending(scope: String): List<MailboxOutgoing>
+
+    @Query("UPDATE MailboxOutgoing SET status='RADIO_QUEUED', snapshot=NULL WHERE scope=:scope AND acceptedAt IS NULL AND status='QUEUED'")
+    suspend fun moveLegacyQueueToRadio(scope: String)
+
     @Query("SELECT * FROM MailboxIncoming WHERE scope=:scope AND needsReceipt=1 LIMIT 100")
     suspend fun pendingReceipts(scope: String): List<MailboxIncoming>
 

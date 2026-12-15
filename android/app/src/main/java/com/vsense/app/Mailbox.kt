@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Base64
 import androidx.compose.runtime.getValue
@@ -36,6 +39,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URL
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
@@ -66,6 +72,7 @@ object Mailbox {
     @Synchronized fun init(ctx: Context) {
         if (::db.isInitialized) return
         val context = ctx.applicationContext
+        RadioPackets.init(context)
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         secrets = EncryptedSharedPreferences.create(context, "vsense_mailbox_credentials", key,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -73,7 +80,8 @@ object Mailbox {
         db = Room.databaseBuilder(context, MailboxDatabase::class.java, "vsense-mailbox.db").build()
     }
 
-    fun savedAddress() = if (::secrets.isInitialized) secrets.getString("connection:address", "").orEmpty() else ""
+    fun savedAddress() = if (::secrets.isInitialized) secrets.getString("connection:address", BuildConfig.GUARDIAN_MAILBOX_URL).orEmpty()
+        else BuildConfig.GUARDIAN_MAILBOX_URL
     fun savedPin() = if (::secrets.isInitialized) secrets.getString("connection:pin", "").orEmpty() else ""
     fun savedUsername(profile: String) =
         if (::secrets.isInitialized) secrets.getString("connection:username:$profile", "").orEmpty() else ""
@@ -120,7 +128,13 @@ object Mailbox {
     }
 
     private fun request(base: String, pin: String, token: String?, method: String, path: String, body: JSONObject? = null): JSONObject {
-        val connection = (URL(base + path).openConnection() as HttpsURLConnection).apply {
+        return request(base, pin, token, method, path, body, null)
+    }
+
+    private fun request(base: String, pin: String, token: String?, method: String, path: String,
+                        body: JSONObject?, network: Network?): JSONObject {
+        val url = URL(base + path)
+        val connection = ((network?.openConnection(url) ?: url.openConnection()) as HttpsURLConnection).apply {
             instanceFollowRedirects = false
             useCaches = false
             connectTimeout = 4_000
@@ -168,7 +182,7 @@ object Mailbox {
     fun userError(error: Throwable): String = when (error) {
         is MailboxFailure, is IllegalArgumentException -> error.message ?: "Check the mailbox settings."
         is javax.net.ssl.SSLException -> "Could not verify mailbox HTTPS. Check the address and certificate pin."
-        else -> "Could not reach or save the mailbox. Check Wi-Fi and try again."
+        else -> "Could not reach or save the mailbox. Check internet access and try again."
     }
 
     suspend fun signIn(
@@ -191,6 +205,7 @@ object Mailbox {
             .put("account", account.getString("id")).put("username", account.getString("username"))
             .put("name", account.getString("name")).put("role", user.role.name)
         check(secrets.edit().putString(user.id, record.toString())
+            .remove("radio-grant:${user.id}")
             .putString("connection:address", base).putString("connection:pin", pin)
             .putString("connection:username:${user.id}", account.getString("username")).commit())
         schedule(ctx, user.id)
@@ -199,7 +214,8 @@ object Mailbox {
 
     suspend fun signOut(ctx: Context, session: MailboxSession) = withContext(Dispatchers.IO) {
         request(session, "DELETE", "/session")
-        check(secrets.edit().remove(session.profile).commit())
+        check(secrets.edit().remove(session.profile).remove("radio-grant:${session.profile}").commit())
+        RadioPackets.removeGuardianOrigins(session.profile)
         WorkManager.getInstance(ctx).cancelAllWorkByTag(tag(session.profile))
         withContext(Dispatchers.Main.immediate) { if (active == session) activate(null) }
     }
@@ -234,10 +250,13 @@ object Mailbox {
         links(db.mailbox().index(session.scope)?.links ?: "[]")
 
     suspend fun enqueue(ctx: Context, session: MailboxSession, kind: String, body: String,
-                        only: Set<String>? = null, capture: Boolean = true): Int = withContext(Dispatchers.IO) {
+                        only: Set<String>? = null, capture: Boolean = true, radio: Boolean = false): Int = withContext(Dispatchers.IO) {
         require(body.isNotBlank() && body.length <= 2_000) { "Enter a message of up to 2,000 characters." }
         val targets = linked(session).filter { only == null || it.id in only }
         if (targets.isEmpty()) return@withContext 0
+        if (radio) require(radioGrant(session) != null) {
+            "Set up the hosted Guardian mailbox while connected to the internet before using nearby relay delivery."
+        }
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
         val location = if (kind == "SOS" && capture && targets.any { it.location }) Loc.last(ctx)?.takeIf {
@@ -246,13 +265,22 @@ object Mailbox {
             JSONObject().put("latitude", it.latitude).put("longitude", it.longitude)
                 .put("captured_at", it.time).put("accuracy_m", it.accuracy.toDouble()).toString()
         } else null
-        val snapshot = if (kind == "SOS" && capture && Store.shareFrameOnSos && targets.any { it.snapshot })
+        val snapshot = if (!radio && kind == "SOS" && capture && Store.shareFrameOnSos && targets.any { it.snapshot })
             FrameKeeper.recent(30_000)?.let { Base64.encodeToString(it.jpeg, Base64.NO_WRAP) } else null
         db.mailbox().insertOutgoing(targets.map {
             MailboxOutgoing(session.scope, id, it.id, it.name, kind, body.trim(), now,
                 now + if (kind == "SOS") DAY_MS else 7 * DAY_MS,
-                location.takeIf { _ -> it.location }, snapshot.takeIf { _ -> it.snapshot })
+                location.takeIf { _ -> it.location }, snapshot.takeIf { _ -> it.snapshot },
+                status = if (radio) "RADIO_QUEUED" else "ONLINE_PILOT_QUEUED")
         })
+        if (radio) {
+            prepareRadio(ctx, session.profile)
+            withContext(Dispatchers.Main.immediate) {
+                if (Store.currentUser?.id == session.profile && RadioLinks.canUseRadio(ctx)) {
+                    RadioSessionService.start(ctx)
+                }
+            }
+        }
         schedule(ctx, session.profile)
         spur(ctx, session.profile)
         targets.size
@@ -260,6 +288,108 @@ object Mailbox {
 
     private fun tag(profile: String) = "guardian-mailbox-$profile"
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+    fun supportsRadioEndpoint(address: String): Boolean = runCatching {
+        val host = URI(endpoint(address)).host.lowercase().trimEnd('.')
+        host.contains('.') && host.any { it.isLetter() } && !host.endsWith(".local") && !host.endsWith(".localhost")
+    }.getOrDefault(false)
+
+    private fun publicAddress(address: InetAddress): Boolean {
+        val bytes = address.address.map { it.toInt() and 255 }
+        return when (address) {
+            is Inet4Address -> {
+                val (a, b, c) = bytes
+                a in 1..223 && a !in setOf(10, 127) && !(a == 100 && b in 64..127) &&
+                    !(a == 169 && b == 254) && !(a == 172 && b in 16..31) && !(a == 192 && b == 168) &&
+                    !(a == 192 && (b == 0 && c in setOf(0, 2) || b == 88 && c == 99)) &&
+                    !(a == 198 && (b in 18..19 || b == 51 && c == 100)) && !(a == 203 && b == 0 && c == 113)
+            }
+            is Inet6Address -> bytes[0] in 0x20..0x3f && !address.isSiteLocalAddress &&
+                !(bytes.take(4) == listOf(0x20, 0x01, 0x0d, 0xb8))
+            else -> false
+        }
+    }
+
+    private fun radioInternet(ctx: Context, base: String): Network? {
+        if (!supportsRadioEndpoint(base)) return null
+        val manager = ctx.getSystemService(ConnectivityManager::class.java) ?: return null
+        val network = manager.activeNetwork ?: return null
+        if (manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return null
+        val addresses = network.getAllByName(URI(base).host)
+        return network.takeIf { addresses.isNotEmpty() && addresses.all(::publicAddress) }
+    }
+
+    private fun radioGrant(session: MailboxSession): JSONObject? {
+        if (!supportsRadioEndpoint(session.endpoint)) return null
+        val record = secrets.getString("radio-grant:${session.profile}", null)?.let(::JSONObject) ?: return null
+        return record.takeIf { it.optString("account") == session.account && it.optString("endpoint") == session.endpoint &&
+            it.optLong("expires_at") > System.currentTimeMillis() }
+    }
+
+    fun radioReady(session: MailboxSession) = radioGrant(session) != null
+
+    fun radioCloudAddress(profile: String): String = RadioPackets.guardianCloud(profile)
+        ?: readSession(profile)?.endpoint?.takeIf(::supportsRadioEndpoint)
+        ?: savedAddress().takeIf(::supportsRadioEndpoint)
+        ?: BuildConfig.GUARDIAN_MAILBOX_URL
+
+    fun saveRadioCloudAddress(profile: String, address: String) {
+        val base = endpoint(address)
+        require(supportsRadioEndpoint(base)) { "Enter the public HTTPS Guardian mailbox address." }
+        RadioPackets.saveGuardianCloud(profile, base)
+    }
+
+    private fun refreshRadioGrant(ctx: Context, session: MailboxSession) {
+        if (session.role != Role.BLIND || !supportsRadioEndpoint(session.endpoint) || radioGrant(session) != null) return
+        val network = radioInternet(ctx, session.endpoint) ?: return
+        val result = try { request(session.endpoint, session.pin, session.token, "GET", "/v1/radio/grant", null, network) }
+            catch (error: MailboxFailure) { if (error.code == 404) return else throw error }
+        result.getString("grant")
+        check(secrets.edit().putString("radio-grant:${session.profile}", result.put("account", session.account)
+            .put("endpoint", session.endpoint).toString()).commit())
+    }
+
+    suspend fun prepareRadio(ctx: Context, profile: String) {
+        val session = readSession(profile) ?: return
+        val grant = radioGrant(session) ?: return
+        RadioPackets.init(ctx)
+        for (row in db.mailbox().radioPending(session.scope)) RadioPackets.prepareGuardian(profile, row, grant)
+    }
+
+    fun scheduleRadioUpload(ctx: Context, profile: String) {
+        if (!RadioPackets.carryGuardians(profile)) return
+        val work = WorkManager.getInstance(ctx)
+        val data = workDataOf("profile" to profile)
+        work.enqueueUniqueWork("guardian-radio-upload-$profile", ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OneTimeWorkRequestBuilder<GuardianRadioWorker>().setConstraints(constraints()).setInputData(data).build())
+    }
+
+    internal fun uploadRadio(ctx: Context, profile: String): Boolean {
+        val packets = RadioPackets.guardianUploads(profile)
+        if (!RadioPackets.carryGuardians(profile) || packets.isEmpty()) return true
+        val session = readSession(profile)
+        val base = radioCloudAddress(profile)
+        val pin = when (base) {
+            session?.endpoint -> session.pin
+            savedAddress() -> savedPin()
+            else -> ""
+        }
+        if (!supportsRadioEndpoint(base)) return true
+        val network = radioInternet(ctx, base) ?: return false
+        val key = request(base, pin, null, "GET", "/v1/radio/key", null, network).getString("kid")
+        for (packet in packets.filter { it.header.recipient == key }) {
+            if (!RadioPackets.carryGuardians(profile)) return true
+            try {
+                val result = request(base, pin, null, "POST", "/v1/radio/messages",
+                    JSONObject().put("envelope", packet.envelope), network)
+                check(result.optBoolean("ok"))
+            } catch (error: MailboxFailure) {
+                if (error.code !in setOf(403, 422)) throw error
+            }
+            RadioPackets.finishGuardian(profile, packet.header.id)
+        }
+        return true
+    }
 
     fun spur(ctx: Context, profile: String) {
         WorkManager.getInstance(ctx).enqueueUniqueWork("${tag(profile)}-send", ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -286,8 +416,11 @@ object Mailbox {
                 if (current.isEmpty()) dao.clearInbox(scope) else dao.filterInbox(scope, moment, current.keys.toList())
             }
             if (session.role == Role.BLIND) {
+                refreshRadioGrant(ctx, session)
+                dao.moveLegacyQueueToRadio(scope)
                 dao.expire(scope, moment)
                 dao.pruneOutgoing(scope, moment - 7 * DAY_MS)
+                prepareRadio(ctx, session.profile)
                 for (row in dao.pending(scope)) syncOutgoing(session, row, current[row.link])
             } else {
                 var index = prior.copy(links = linkJson)
@@ -338,7 +471,8 @@ object Mailbox {
         var row = original
         val key = "${row.link}/${row.id}"
         try {
-            val result = if (row.acceptedAt == null) {
+            val radio = row.status == "RADIO_QUEUED"
+            val result = if (row.acceptedAt == null && !radio) {
                 val body = JSONObject().put("id", row.id).put("link_id", row.link).put("kind", row.kind)
                     .put("body", row.body).put("sent_at", row.sentAt)
                 if (link.location && row.location != null) body.put("location", JSONObject(row.location))
@@ -351,14 +485,16 @@ object Mailbox {
                 status = when { acknowledged != null -> "ACKNOWLEDGED"; received != null -> "RECEIVED"; else -> "SERVER_ACCEPTED" },
                 location = null)
             dao.updateOutgoing(row)
+            if (radio) RadioPackets.finishGuardian(session.profile, RadioPackets.guardianId(row.id, row.link))
             if (row.snapshot != null) {
                 if (link.snapshot) {
-                    try { request(session, "PUT", "/messages/$key/snapshot", JSONObject().put("jpeg", row.snapshot)) }
+                    try { request(session, "PUT", "/messages/$key/snapshot", JSONObject().put("jpeg", requireNotNull(row.snapshot))) }
                     catch (error: MailboxFailure) { if (error.code !in listOf(403, 422)) throw error }
                 }
                 dao.updateOutgoing(row.copy(snapshot = null))
             }
         } catch (error: MailboxFailure) {
+            if (row.status == "RADIO_QUEUED" && error.code == 404) return
             if (row.acceptedAt == null && error.code in listOf(403, 422)) {
                 dao.updateOutgoing(row.copy(status = if (error.code == 403) "REVOKED" else "FAILED",
                     location = null, snapshot = null))
@@ -392,6 +528,21 @@ class MailboxWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             throw error
         } catch (error: MailboxFailure) {
             if (error.code == 401) Result.failure() else Result.retry()
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+}
+
+class GuardianRadioWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val profile = inputData.getString("profile") ?: return@withContext Result.failure()
+        try {
+            Mailbox.init(applicationContext)
+            RadioPackets.init(applicationContext)
+            if (Mailbox.uploadRadio(applicationContext, profile)) Result.success() else Result.retry()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (_: Exception) {
             Result.retry()
         }
