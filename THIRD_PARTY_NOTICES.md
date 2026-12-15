@@ -18,3 +18,7 @@ An independently exported file can differ from the bundled file because model me
 The Android bundle includes Sherpa-ONNX and its English GigaSpeech keyword models under Apache-2.0, plus ONNX Runtime and Silero VAD under MIT. See the [wake notices and license files](android/app/src/main/assets/third-party/), [model manifest](android/app/src/main/assets/wake/manifest.json), and [Sherpa-ONNX source](https://github.com/k2-fsa/sherpa-onnx).
 
 Gradle, npm, and Python dependencies retain their upstream licenses. The dependency manifests and lockfiles accompany the source releases. The built-in Guardian map uses OpenStreetMap with attribution in its map view.
+
+## MobileFaceNet
+
+The Android face matcher includes Qualcomm AI Hub’s [MobileFaceNet Float32 TFLite export](https://huggingface.co/qualcomm/MobileFaceNet), release `v0.68.0`, using the [FoamLiu MobileFaceNet weights](https://github.com/foamliu/MobileFaceNet). The [Apache 2.0 model license](android/app/src/main/assets/third-party/mobilefacenet-LICENSE.txt) ships in the APK. The `face_recognizer.tflite` file is distributed unchanged as `faces/mobilefacenet.tflite`, SHA-256 `739531feb8a527658d8719bc2b2f058f6629f650fe47e4c5200a8260942be6e0`. Face detection uses the bundled Google ML Kit Android dependency.

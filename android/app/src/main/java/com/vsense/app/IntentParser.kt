@@ -13,6 +13,8 @@ data class MapZoomIntent(val zoomIn: Boolean) : VoiceIntent()
 data class WhereIntent(val obj: String) : VoiceIntent()
 object SosIntent : VoiceIntent()
 object DescribeIntent : VoiceIntent()
+object RecognizeFaceIntent : VoiceIntent()
+object FaceSettingsIntent : VoiceIntent()
 object ReplaySceneIntent : VoiceIntent()
 object ReadIntent : VoiceIntent()
 object FlipCameraIntent : VoiceIntent()
@@ -52,6 +54,8 @@ class IntentParser(private val wakeWords: List<String>) {
         val t = stripWake(input, requireWake) ?: return UnknownIntent(input)
         if (t in listOf("flip camera", "switch camera", "change camera")) return FlipCameraIntent
         if (t in listOf("settings", "open settings")) return SettingsIntent
+        if (t.trimEnd('?', '.', '!') in listOf("who is in front of me", "who is this", "who is here", "recognize a face", "recognize face")) return RecognizeFaceIntent
+        if (t.trimEnd('?', '.', '!') in listOf("known faces", "open known faces", "face settings")) return FaceSettingsIntent
         if (t in listOf("radio files", "open radio files", "set up radio", "set up my relay")) return RadioSettingsIntent
         if (t in listOf("pair", "pair guardian", "pair my guardian", "link guardian")) return PairIntent
         if (t in listOf("stop sharing", "stop location sharing", "stop automatic sharing")) return StopSharingIntent

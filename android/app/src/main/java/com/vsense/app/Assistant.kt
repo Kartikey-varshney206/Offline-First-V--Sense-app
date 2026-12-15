@@ -30,6 +30,10 @@ object Assistant {
     var cameraFlipRequests by mutableIntStateOf(0)
     var settingsRequested by mutableStateOf(false)
     var radioSettingsRequested by mutableStateOf(false)
+    var faceSettingsRequested by mutableStateOf(false)
+    internal var faceCameraVisible = false
+    internal var enrollingFace = false
+    var checkingFace by mutableStateOf(false); private set
     private var stt: CommandSpeech? = null
     private var wakeListener: WakeListener? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -37,6 +41,7 @@ object Assistant {
     private var sos: Job? = null
     private var dictatingGuardian = false
     private var inference: Job? = null
+    private var faceCheck: Job? = null
     private var radioResult: Job? = null
     private var pendingMailboxTargets: Set<String>? = null
     private var followUntil = 0L
@@ -50,11 +55,13 @@ object Assistant {
         recognitionSession++; stt?.stop(); stt = speech
     }
     fun reset(ctx: Context) {
-        epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); radioResult?.cancel(); pending = null; dictatingGuardian = false
+        epoch++; setWake(ctx, false); sos?.cancel(); inference?.cancel(); faceCheck?.cancel(); radioResult?.cancel(); pending = null; dictatingGuardian = false
         pendingMailboxTargets = null
         sceneRequestRunning = false; canReplayScene = false; lastSceneAnswer = null
         sosCountdown = 0; transcript = ""; reply = "Say Hey Rubix or Hey V-Sense."; mode = ""; settingsRequested = false
         radioSettingsRequested = false
+        faceSettingsRequested = false
+        checkingFace = false
         Tts.stop()
     }
     fun tap(ctx: Context) {
@@ -244,6 +251,8 @@ object Assistant {
             is WhatsAppIntent -> { pending = intent; say("Open WhatsApp for ${intent.contact}: ${intent.message}. Yes or cancel?"); waitForFollowUp(ctx) }
             SosIntent -> startSos(ctx)
             DescribeIntent -> describe(ctx, PromptPolicy.SCENE)
+            RecognizeFaceIntent -> recognizeFace(ctx)
+            FaceSettingsIntent -> { faceSettingsRequested = true; say("Known faces opened.") }
             ReplaySceneIntent -> if (canReplayScene) lastSceneAnswer?.let(::say) else say("There is no description to replay yet.")
             ReadIntent -> describe(ctx, PromptPolicy.OCR, slotOverride = "ocr")
             FlipCameraIntent -> { cameraFlipRequests++; say("Switching camera.") }
@@ -378,9 +387,40 @@ object Assistant {
         lastSceneAnswer?.let(::say)
     }
 
+    fun recognizeFace(ctx: Context) {
+        val profile = Store.currentUser?.takeIf { it.role == Role.BLIND }?.id ?: return
+        if (checkingFace || sosCountdown > 0 || enrollingFace) return
+        val frame = FrameKeeper.recent(4_000)?.takeIf { faceCameraVisible }
+        if (frame == null) { say("Open the camera and aim it at the person."); return }
+        checkingFace = true
+        faceCheck = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val people = KnownFaces.entries(profile)
+                    if (people.isEmpty()) "No known faces are saved. Open Known faces to add someone."
+                    else {
+                        val match = KnownFaces.match(KnownFaces.embedding(ctx, frame), people)
+                        if (match == null) "I see a face. I can't confidently match it to someone you saved."
+                        else "This looks like $match."
+                    }
+                }
+                if (Store.currentUser?.id == profile && faceCameraVisible && sosCountdown == 0) say(result)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (problem: Exception) {
+                if (Store.currentUser?.id == profile && faceCameraVisible && sosCountdown == 0) {
+                    say((problem as? KnownFaces.CaptureProblem)?.message ?: "Face recognition is unavailable. Try again.")
+                }
+            } finally {
+                checkingFace = false
+            }
+        }
+    }
+
     fun describe(ctx: Context, prompt: String, useImage: Boolean = true, slotOverride: String? = null) {
         val user = Store.currentUser ?: return
         if (user.role != Role.BLIND) return
+        if (enrollingFace && useImage) { say("Finish face enrollment before asking for a scene description."); return }
         if (wakeChecking) stopWakeCheck(ctx)
         if (inference?.isActive == true) return
         val frame = if (useImage) FrameKeeper.recent(10_000) else null

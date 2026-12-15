@@ -78,6 +78,8 @@ object Store {
     fun hubToken(): String = secure.getString("hub_token", "") ?: ""
     internal fun radioSecret(key: String): String? = secure.getString(key, null)
     internal fun saveRadioSecret(key: String, value: String?): Boolean = secure.edit().putString(key, value).commit()
+    internal fun faceProfiles(profile: String): String = secure.getString("faces:v1:$profile", "[]").orEmpty()
+    internal fun saveFaceProfiles(profile: String, value: String): Boolean = secure.edit().putString("faces:v1:$profile", value).commit()
     @Synchronized fun setHubConfig(config: HubConfig, token: String) {
         val saved = secure.edit()
             .putString("hub_endpoint", config.endpoint)

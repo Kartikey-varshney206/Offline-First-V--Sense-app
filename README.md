@@ -8,6 +8,7 @@ V-Sense is a native Android assistant for blind and low-vision people. The Andro
 - [Deployment guide](docs/DEPLOYMENT.md) covers the Android APK, Windows Hub, Bluetooth relay, and Guardian mailbox.
 - On the Blind profile, ask for a description from the camera. With a saved relay, the phone can send through Wi-Fi Direct and the relay can reach the Windows Hub over Bluetooth.
 - [Router-free Guardian delivery](docs/guardian-radio.md) covers voice SOS, nearby relays, automatic cloud upload and physical acceptance tests. The **Guardian inbox** receives alerts from the hosted mailbox. The **Demo circle** shows local demonstration profiles.
+- [Known faces](docs/known-faces.md) explains offline face recognition and how to enroll people with their consent.
 
 ## Start here
 

@@ -17,8 +17,8 @@ android {
         applicationId = "com.vsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.7.0-guardian-radio-pilot"
+        versionCode = 10
+        versionName = "0.8.0-face-pilot"
         buildConfigField("String", "GUARDIAN_MAILBOX_URL", "\"$guardianMailboxUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -78,6 +78,7 @@ dependencies {
 
     // Actual YOLOv8n raw-output inference; no MediaPipe detector substitution.
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("com.google.mlkit:face-detection:16.1.7")
 
     // Pinned, digest-verified offline open-vocabulary wake runtime; no cloud/access key.
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))

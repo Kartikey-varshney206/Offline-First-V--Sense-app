@@ -40,6 +40,12 @@ class IntentParserTest {
         assertEquals(SosIntent, p.parse("Hey Rubix, I fell!", requireWake = true))
     }
 
+    @Test fun faceRecognitionUsesDedicatedLocalIntent() {
+        assertEquals(RecognizeFaceIntent, p.parse("Hey Rubix, who is in front of me?", requireWake = true))
+        assertEquals(RecognizeFaceIntent, p.parse("Recognize a face."))
+        assertEquals(FaceSettingsIntent, p.parse("Open known faces"))
+    }
+
     @Test fun sendGuardianMessageWithAndWithoutDictation() {
         assertEquals(DictateGuardianIntent, p.parse("Send a message to my guardian."))
         assertEquals(NotifyGuardianIntent("i need help"), p.parse("Send a message to my guardian saying I need help"))

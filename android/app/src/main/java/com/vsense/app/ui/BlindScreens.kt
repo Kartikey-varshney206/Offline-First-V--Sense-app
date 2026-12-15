@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.vsense.app.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -55,17 +57,24 @@ fun BlindApp(onLogout: () -> Unit) {
     val ctx = LocalContext.current
     var settings by remember { mutableStateOf(false) }
     var page by remember { mutableIntStateOf(0) }
+    var enrollingName by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Assistant.settingsRequested) {
-        if (Assistant.settingsRequested) { settings = true; page = 1; Assistant.settingsRequested = false }
+        if (Assistant.settingsRequested) { enrollingName = null; settings = true; page = 1; Assistant.settingsRequested = false }
     }
     LaunchedEffect(Assistant.radioSettingsRequested) {
-        if (Assistant.radioSettingsRequested) { settings = true; page = 5; Assistant.radioSettingsRequested = false }
+        if (Assistant.radioSettingsRequested) { enrollingName = null; settings = true; page = 5; Assistant.radioSettingsRequested = false }
+    }
+    LaunchedEffect(Assistant.faceSettingsRequested) {
+        if (Assistant.faceSettingsRequested) { enrollingName = null; settings = true; page = 6; Assistant.faceSettingsRequested = false }
     }
     LaunchedEffect(Store.currentUser?.id) {
         if (ProfilePrefs.wakeEnabled && ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) VoiceService.start(ctx)
         if ((ProfilePrefs.trackActivity || ProfilePrefs.autoLocation || ProfilePrefs.hourlySummary) && ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) ActivityService.start(ctx)
     }
-    if (!settings) VisionScreen(onSettings = { settings = true }) else {
+    if (!settings) {
+        VisionScreen(onSettings = { settings = true; enrollingName = null }, enrollingName = enrollingName,
+            onEnrollmentFinished = { enrollingName = null; settings = true; page = 6 })
+    } else {
         BackHandler { settings = false }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -73,7 +82,7 @@ fun BlindApp(onLogout: () -> Unit) {
                 Text("Your settings", fontSize = 28.sp, fontWeight = FontWeight.Light)
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Preferences", "Guardians", "Memory", "Contacts", "Online guardians", "Radio files").forEachIndexed { i, label -> Pill(label, page == i) { page = i } }
+                listOf("Preferences", "Guardians", "Memory", "Contacts", "Online guardians", "Radio files", "Known faces").forEachIndexed { i, label -> Pill(label, page == i) { page = i } }
             }
             Box(Modifier.weight(1f)) {
                 when (page) {
@@ -90,7 +99,15 @@ fun BlindApp(onLogout: () -> Unit) {
                     2 -> MemoryPanel()
                     3 -> BlindProfile(onLogout)
                     4 -> Store.currentUser?.let { MailboxScreen(it, Modifier.fillMaxSize()) }
-                    else -> Store.currentUser?.let { RadioFilesScreen(it) }
+                    5 -> Store.currentUser?.let { RadioFilesScreen(it) }
+                    else -> Store.currentUser?.let { user ->
+                        KnownFacesScreen(user.id) { name ->
+                            FrameKeeper.clear()
+                            enrollingName = name
+                            settings = false
+                            Assistant.say("Aim at $name in good light, then capture the first sample.")
+                        }
+                    }
                 }
             }
         }
@@ -98,10 +115,27 @@ fun BlindApp(onLogout: () -> Unit) {
 }
 
 @Composable
-fun VisionScreen(onSettings: () -> Unit = {}) {
+fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onEnrollmentFinished: () -> Unit = {}) {
     val ctx = LocalContext.current
     var has by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { has = it }
+    DisposableEffect(has, enrollingName) {
+        val lifecycle = (ctx as ComponentActivity).lifecycle
+        fun updateFaceCamera() {
+            Assistant.faceCameraVisible = has && enrollingName == null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        val observer = LifecycleEventObserver { _, _ -> updateFaceCamera() }
+        Assistant.enrollingFace = enrollingName != null
+        lifecycle.addObserver(observer)
+        updateFaceCamera()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            Assistant.faceCameraVisible = false
+            Assistant.enrollingFace = false
+            if (enrollingName != null) FrameKeeper.clear()
+        }
+    }
+    BackHandler(enabled = enrollingName != null, onBack = onEnrollmentFinished)
     var front by remember { mutableStateOf(false) }
     var dets by remember { mutableStateOf(emptyList<Det>()) }
     var status by remember { mutableStateOf(Detector.status) }
@@ -185,7 +219,7 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
                                             val found = Detector.detect(c, bmp)
                                             if (alive.get() && now - lastFrame >= 800) {
                                                 lastFrame = now
-                                                FrameKeeper.offer(bmp, now)
+                                                FrameKeeper.offer(bmp, now, faceEnrollment = enrollingName != null)
                                             }
                                             val aspect = bmp.width.toFloat() / bmp.height
                                             SpatialMemory.update(found, now)
@@ -257,6 +291,14 @@ fun VisionScreen(onSettings: () -> Unit = {}) {
                 else TextButton(onClick = { downloadAttempt++ }) { Text("Retry YOLOv8n download", color = VC.orange) }
             }
             Text(if (front) "Front camera demo · spatial cues paused" else "View-relative cues only · not safe-navigation guidance", color = VC.dim, fontSize = 12.sp)
+            if (enrollingName != null) {
+                val profile = Store.currentUser?.id
+                if (profile != null) CaptureFaceSamples(profile, enrollingName, has, onEnrollmentFinished)
+            } else {
+                TextButton(onClick = { Assistant.recognizeFace(ctx) }, enabled = has && !Assistant.checkingFace && Assistant.sosCountdown == 0) {
+                    Text(if (Assistant.checkingFace) "Checking for a match…" else "Recognize a face", color = VC.orange)
+                }
+            }
             if (Assistant.reply.isNotBlank()) {
                 Gap(4)
                 val replyScroll = rememberScrollState()

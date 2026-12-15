@@ -197,19 +197,24 @@ object SpatialAudio {
 
 /** Only the latest small JPEG lives in RAM, cleared on logout. No continuous image upload. */
 object FrameKeeper {
-    data class Frame(val jpeg: ByteArray, val sceneJpeg: ByteArray, val time: Long, val tooDark: Boolean)
+    data class Frame(val jpeg: ByteArray, val sceneJpeg: ByteArray, val time: Long, val tooDark: Boolean,
+                     val faceEnrollment: Boolean = false)
 
     @Volatile private var latest: Frame? = null
-    val time: Long get() = latest?.time ?: 0L
+    val time: Long get() = latest?.takeUnless { it.faceEnrollment }?.time ?: 0L
 
-    fun offer(bmp: Bitmap, capturedAt: Long = System.currentTimeMillis()) {
-        val jpeg = compress(bmp)
+    fun offer(bmp: Bitmap, capturedAt: Long = System.currentTimeMillis(), faceEnrollment: Boolean = false) {
+        val jpeg = if (faceEnrollment) ByteArray(0) else compress(bmp)
         val sceneJpeg = compress(bmp, maxBytes = 140_000, maxWidth = 768, initialQuality = 80)
-        latest = Frame(jpeg, sceneJpeg, capturedAt, isVeryDark(bmp))
+        latest = Frame(jpeg, sceneJpeg, capturedAt, isVeryDark(bmp), faceEnrollment)
     }
 
     fun recent(maxAgeMs: Long): Frame? = latest?.takeIf {
-        it.jpeg.isNotEmpty() && System.currentTimeMillis() - it.time in 0L until maxAgeMs
+        !it.faceEnrollment && it.jpeg.isNotEmpty() && System.currentTimeMillis() - it.time in 0L until maxAgeMs
+    }
+
+    fun recentFaceEnrollment(maxAgeMs: Long): Frame? = latest?.takeIf {
+        it.faceEnrollment && it.sceneJpeg.isNotEmpty() && System.currentTimeMillis() - it.time in 0L until maxAgeMs
     }
 
     private fun isVeryDark(bitmap: Bitmap): Boolean {
@@ -233,6 +238,7 @@ object FrameKeeper {
             if (q > 25) q -= 10 else w = (w * 0.75).toInt().coerceAtLeast(64)
         }
     }
-    fun asB64(): String? = latest?.jpeg?.takeIf { it.isNotEmpty() }?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+    fun asB64(): String? = latest?.takeUnless { it.faceEnrollment }?.jpeg?.takeIf { it.isNotEmpty() }
+        ?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
     fun clear() { latest = null }
 }
