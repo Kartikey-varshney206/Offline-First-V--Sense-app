@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: android
@@ -18,8 +18,10 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Check the runner Android SDK
+        run: |
+          test -f "$ANDROID_HOME/platforms/android-34/android.jar"
+          test -x "$ANDROID_HOME/build-tools/34.0.0/aapt2"
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - run: sha256sum app-debug.apk > app-debug.apk.sha256
         working-directory: android/app/build/outputs/apk/debug
