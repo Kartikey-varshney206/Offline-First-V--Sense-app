@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS mailbox_links (
 CREATE INDEX IF NOT EXISTS mailbox_links_accounts ON mailbox_links(blind_id, guardian_id, state);
 CREATE TABLE IF NOT EXISTS mailbox_sequence (id INTEGER PRIMARY KEY, value BIGINT NOT NULL);
 INSERT INTO mailbox_sequence(id, value) VALUES(1, 0) ON CONFLICT(id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS mailbox_radio_key (id INTEGER PRIMARY KEY, private_key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mailbox_messages (
     id TEXT NOT NULL, link_id TEXT NOT NULL REFERENCES mailbox_links(id), sequence BIGINT UNIQUE NOT NULL,
     kind TEXT NOT NULL, body TEXT NOT NULL, sent_at BIGINT NOT NULL, accepted_at BIGINT NOT NULL,

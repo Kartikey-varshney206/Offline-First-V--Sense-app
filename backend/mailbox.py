@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 from threading import Lock
@@ -18,6 +19,10 @@ import time
 from typing import Literal
 from uuid import UUID
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -131,11 +136,66 @@ class Snapshot(BaseModel):
     jpeg: str = Field(min_length=4, max_length=24_000)
 
 
+class RadioEnvelope(BaseModel):
+    envelope: str = Field(min_length=100, max_length=24_000)
+
+
+def base64url(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def decode_radio_part(part):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", part):
+        raise ValueError("Invalid radio encoding")
+    return base64.b64decode(part + "=" * (-len(part) % 4), altchars=b"-_", validate=True)
+
+
+class MailboxRadioKey:
+    def __init__(self, private_key):
+        self.key = serialization.load_pem_private_key(private_key.encode(), password=None)
+        self.grant_key = hashlib.sha256(b"vsense-mailbox-radio-grant-v1\0" + private_key.encode()).digest()
+        public = self.key.public_key().public_bytes(serialization.Encoding.DER,
+                                                  serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.public = {"kid": hashlib.sha256(public).hexdigest()[:32], "key": base64url(public)}
+
+    def grant(self, token_hash):
+        return f"{token_hash}.{hmac.digest(self.grant_key, token_hash.encode(), 'sha256').hex()}"
+
+    def open(self, envelope):
+        header, wrapped, nonce, ciphertext, tag = envelope.split(".")
+        meta = json.loads(decode_radio_part(header))
+        wrapped, nonce, ciphertext, tag = map(decode_radio_part, (wrapped, nonce, ciphertext, tag))
+        if (not isinstance(meta, dict) or len(header) > 512 or len(nonce) != 12 or len(tag) != 16 or
+                meta.get("kid") != self.public["kid"] or meta.get("v") != 1 or
+                meta.get("alg") != "RSA-OAEP-256" or meta.get("enc") != "A256GCM" or
+                meta.get("type") not in ("guardian_sos", "guardian_message") or
+                type(meta.get("exp")) is not int or meta["exp"] <= now_ms() // 1000):
+            raise ValueError("Invalid radio header")
+        key = self.key.decrypt(wrapped, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),
+                                                      algorithm=hashes.SHA256(), label=None))
+        if len(key) != 32:
+            raise ValueError("Invalid radio key")
+        data = json.loads(AESGCM(key).decrypt(nonce, ciphertext + tag, header.encode()))
+        if not isinstance(data, dict) or not isinstance(data.get("grant"), str):
+            raise ValueError("Invalid radio payload")
+        grant = data["grant"]
+        token_hash = grant.partition(".")[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", token_hash) or not grant.isascii() or not hmac.compare_digest(grant, self.grant(token_hash)):
+            raise ValueError("Invalid radio grant")
+        body = Message.model_validate(data.get("message"))
+        packet_id = digest(f"{body.id}/{body.link_id.hex}")[:32]
+        if (meta.get("id") != packet_id or meta["type"] != f"guardian_{body.kind.lower()}" or
+                meta["exp"] != (body.sent_at + (DAY if body.kind == "SOS" else 7 * DAY)) // 1000):
+            raise ValueError("Radio metadata mismatch")
+        return token_hash, body
+
+
 @dataclass(frozen=True)
 class Identity:
     id: str
     role: str
     token_hash: str
+    expires: int
 
 
 def public_account(account):
@@ -172,7 +232,24 @@ def create_app(database_url=None, database_path=None, enrollment_key=None):
     enrollment = enrollment_key if enrollment_key is not None else os.getenv("VSENSE_MAILBOX_ENROLLMENT")
     db.migrate()
     limits = AbuseLimit()
+    radio_key = None
+    key_lock = Lock()
     app = FastAPI(title="V-Sense Guardian mailbox", version="1", docs_url=None, redoc_url=None)
+
+    def mailbox_radio_key():
+        nonlocal radio_key
+        with key_lock:
+            if radio_key is None:
+                with db.connect() as execute:
+                    row = execute("SELECT private_key FROM mailbox_radio_key WHERE id=1").fetchone()
+                    if row is None:
+                        generated = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                        pem = generated.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                      serialization.NoEncryption()).decode("ascii")
+                        execute("INSERT INTO mailbox_radio_key VALUES(1,?) ON CONFLICT(id) DO NOTHING", (pem,))
+                        row = execute("SELECT private_key FROM mailbox_radio_key WHERE id=1").fetchone()
+                radio_key = MailboxRadioKey(row["private_key"])
+            return radio_key
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request, _error):
@@ -201,12 +278,12 @@ def create_app(database_url=None, database_path=None, enrollment_key=None):
         token = digest(authorization[7:])
         with db.connect() as execute:
             row = execute(
-                "SELECT a.id, a.role FROM mailbox_sessions s JOIN mailbox_accounts a ON a.id=s.account_id "
+                "SELECT a.id, a.role, s.expires FROM mailbox_sessions s JOIN mailbox_accounts a ON a.id=s.account_id "
                 "WHERE s.token_hash=? AND s.expires>?", (token, now_ms()),
             ).fetchone()
         if row is None:
             raise HTTPException(401, "Session expired. Sign in again.")
-        return Identity(row["id"], row["role"], token)
+        return Identity(row["id"], row["role"], token, row["expires"])
 
     def session(execute, account, device):
         token = secrets.token_urlsafe(32)
@@ -310,8 +387,7 @@ def create_app(database_url=None, database_path=None, enrollment_key=None):
                 raise HTTPException(404, "Guardian link was not found.")
         return {"ok": True}
 
-    @app.post("/v1/messages")
-    def send(body: Message, me: Identity = Depends(identity)):
+    def accept_message(body: Message, sender_id: str):
         key = (str(body.id), body.link_id.hex)
         moment = now_ms()
         expires = body.sent_at + (DAY if body.kind == "SOS" else 7 * DAY)
@@ -320,7 +396,7 @@ def create_app(database_url=None, database_path=None, enrollment_key=None):
         with db.connect() as execute:
             sequence = message_sequence(execute)
             link = execute("SELECT * FROM mailbox_links WHERE id=? AND blind_id=? AND state='ACTIVE'",
-                           (key[1], me.id)).fetchone()
+                           (key[1], sender_id)).fetchone()
             if link is None:
                 raise HTTPException(403, "Recipient is no longer linked.")
             location = (body.location.model_dump_json() if body.kind == "SOS" and body.location
@@ -331,6 +407,39 @@ def create_app(database_url=None, database_path=None, enrollment_key=None):
                 (*key, sequence, body.kind, body.body.strip(), body.sent_at, moment, expires, location),
             )
             return public_message(execute("SELECT * FROM mailbox_messages WHERE id=? AND link_id=?", key).fetchone())
+
+    @app.post("/v1/messages")
+    def send(body: Message, me: Identity = Depends(identity)):
+        return accept_message(body, me.id)
+
+    @app.get("/v1/radio/key")
+    def radio_public_key(request: Request):
+        limits.check(("radio-key", request.client.host), 120)
+        return mailbox_radio_key().public
+
+    @app.get("/v1/radio/grant")
+    def radio_grant(me: Identity = Depends(identity)):
+        if me.role != "BLIND":
+            raise HTTPException(403, "Only a sender can prepare Guardian alerts.")
+        key = mailbox_radio_key()
+        return {**key.public, "grant": key.grant(me.token_hash), "expires_at": me.expires}
+
+    @app.post("/v1/radio/messages")
+    def radio_send(packet: RadioEnvelope, request: Request):
+        limits.check(("radio-ingress", request.client.host), 60)
+        try:
+            token_hash, body = mailbox_radio_key().open(packet.envelope)
+        except (ValueError, TypeError, RecursionError, InvalidTag):
+            raise HTTPException(422, "Invalid or expired radio alert.") from None
+        with db.connect() as execute:
+            session_row = execute(
+                "SELECT a.id FROM mailbox_sessions s JOIN mailbox_accounts a ON a.id=s.account_id "
+                "WHERE s.token_hash=? AND s.expires>? AND a.role='BLIND'", (token_hash, now_ms()),
+            ).fetchone()
+        if session_row is None:
+            raise HTTPException(403, "Radio alert authorization expired or was revoked.")
+        accept_message(body, session_row["id"])
+        return {"ok": True}
 
     @app.put("/v1/messages/{link_id}/{message_id}/snapshot")
     def attach(link_id: str, message_id: str, body: Snapshot, me: Identity = Depends(identity)):

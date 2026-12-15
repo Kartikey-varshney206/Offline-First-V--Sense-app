@@ -19,6 +19,8 @@ The launcher uses PostgreSQL when `VSENSE_MAILBOX_DATABASE_URL` or the ignored `
 
 Set `VSENSE_MAILBOX_DATABASE_URL` to the dedicated PostgreSQL connection URL and use a browser-trusted HTTPS certificate on the sign-in endpoint. Set a strong private `VSENSE_MAILBOX_ENROLLMENT` to enable pilot registration. Keep backend startup, database credentials, proxy configuration, backups and firewall policy on the approved host. Use `backend.mailbox:create_app` as an ASGI factory, put it behind HTTPS, disable access logs containing private URLs, and keep the database listener private.
 
+The hosted service accepts encrypted SOS and messages carried by nearby V-Sense phones. Keep the `mailbox_radio_key` table in database backups. It contains the private decryption key. Restoring the same key preserves the ability to accept alerts already in transit. The radio endpoint requires `cryptography`, which is included in the Hub Python environment. See [relay setup and acceptance tests](../docs/guardian-radio.md).
+
 [Android pilot walkthrough](../docs/guardian-pilot.md)
 
 ## Synthetic legacy relay

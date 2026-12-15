@@ -92,5 +92,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -c hub/requirements-windows.lock -r backend/requirements-postgres.txt fastapi httpx Pillow pytest
+      - run: python -m pip install -c hub/requirements-windows.lock -r backend/requirements-postgres.txt cryptography fastapi httpx Pillow pytest
       - run: python -m pytest backend/tests/test_mailbox.py -q

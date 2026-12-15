@@ -1,13 +1,18 @@
 import base64
+import hashlib
 import io
+import json
 import os
 from uuid import uuid4
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from backend.mailbox import create_app, now_ms
+from backend.mailbox import DAY, base64url, create_app, decode_radio_part, now_ms
 
 
 PASSWORD = "valid-test-password"
@@ -129,3 +134,55 @@ def test_sos_text_survives_media_failure_and_snapshot_is_authorized(storage):
         detail = f"/v1/inbox/{link_id}/{message_id}"
         assert web.get(detail, headers=guardian).json()["snapshot"] == jpeg
         assert web.get(detail, headers=stranger).status_code == 404
+
+
+def radio_packet(grant, alert):
+    key = AESGCM.generate_key(bit_length=256)
+    nonce = os.urandom(12)
+    public = serialization.load_der_public_key(decode_radio_part(grant["key"]))
+    wrapped = public.encrypt(key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+    packet_id = hashlib.sha256(f"{alert['id']}/{alert['link_id']}".encode()).hexdigest()[:32]
+    age = DAY if alert["kind"] == "SOS" else 7 * DAY
+    header = base64url(json.dumps({"v": 1, "alg": "RSA-OAEP-256", "enc": "A256GCM", "id": packet_id,
+                                   "type": f"guardian_{alert['kind'].lower()}", "kid": grant["kid"],
+                                   "exp": (alert["sent_at"] + age) // 1000}).encode())
+    payload = json.dumps({"grant": grant["grant"], "message": alert}).encode()
+    encrypted = AESGCM(key).encrypt(nonce, payload, header.encode())
+    return {"envelope": ".".join([header, *map(base64url, (wrapped, nonce, encrypted[:-16], encrypted[-16:]))])}
+
+
+def test_radio_carrier_uploads_after_restart_without_sender_session_on_carrier(storage):
+    with TestClient(create_app(**storage, enrollment_key=SECRET)) as web:
+        sender = create_account(web, "blind-radio", "BLIND")
+        guardian = create_account(web, "guardian-radio", "GUARDIAN")
+        other = create_account(web, "other-radio", "GUARDIAN")
+        link_id = link(web, sender, guardian, "guardian-radio")
+        grant = web.get("/v1/radio/grant", headers=sender).json()
+        assert grant["expires_at"] > now_ms()
+        assert set(web.get("/v1/radio/key").json()) == {"key", "kid"}
+        assert web.get("/v1/radio/grant", headers=guardian).status_code == 403
+        alert = {"id": str(uuid4()), "link_id": link_id, "kind": "SOS", "body": "Synthetic radio alert.",
+                 "sent_at": now_ms(), "location": {"latitude": 1, "longitude": 2, "captured_at": 123, "accuracy_m": 5}}
+        packet = radio_packet(grant, alert)
+        assert web.get("/v1/inbox", headers=guardian).json()["items"] == []
+        assert "Synthetic" not in packet["envelope"]
+
+    with TestClient(create_app(**storage, enrollment_key=SECRET)) as web:
+        parts = packet["envelope"].split(".")
+        tag = decode_radio_part(parts[-1])
+        parts[-1] = base64url(bytes([tag[0] ^ 1]) + tag[1:])
+        assert web.post("/v1/radio/messages", json={"envelope": ".".join(parts)}).status_code == 422
+        expired = radio_packet(grant, {**alert, "sent_at": now_ms() - (DAY + 1000)})
+        assert web.post("/v1/radio/messages", json=expired).status_code == 422
+        assert web.get("/v1/inbox", headers=guardian).json()["items"] == []
+        assert web.post("/v1/radio/messages", json=packet).json() == {"ok": True}
+        assert web.post("/v1/radio/messages", json=packet).json() == {"ok": True}
+        items = web.get("/v1/inbox", headers=guardian).json()["items"]
+        assert len(items) == 1 and items[0]["body"] == alert["body"] and items[0]["location"] is None
+        assert web.get("/v1/inbox", headers=other).json()["items"] == []
+        receipt = web.get(f"/v1/sent/{link_id}/{alert['id']}", headers=sender).json()
+        assert receipt["accepted_at"] and receipt["received_at"] is None
+        assert web.delete(f"/v1/links/{link_id}", headers=sender).status_code == 200
+        assert web.post("/v1/radio/messages", json=packet).status_code == 403
+        assert web.delete("/v1/session", headers=sender).status_code == 200
+        assert web.post("/v1/radio/messages", json=packet).status_code == 403
