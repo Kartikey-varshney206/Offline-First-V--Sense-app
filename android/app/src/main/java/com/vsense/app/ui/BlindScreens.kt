@@ -142,6 +142,36 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
     var frameAspect by remember { mutableFloatStateOf(3f / 4f) }
     var network by remember { mutableStateOf(Orchestrator.internetUp(ctx)) }
     val profile = Store.currentUser?.id
+    LaunchedEffect(profile, has, front, enrollingName, ProfilePrefs.announceKnownFaces) {
+        if (profile == null || !has || enrollingName != null || !ProfilePrefs.announceKnownFaces) return@LaunchedEffect
+        val people = withContext(Dispatchers.IO) { runCatching { KnownFaces.entries(profile) }.getOrDefault(emptyList()) }
+        if (people.isEmpty()) return@LaunchedEffect
+        var tracker = KnownFaceAnnouncements()
+        var lastFrame = 0L
+        while (true) {
+            delay(500)
+            if (!Assistant.faceCameraVisible) {
+                tracker = KnownFaceAnnouncements()
+                continue
+            }
+            if (Assistant.checkingFace) continue
+            val frame = FrameKeeper.recent(2_500) ?: continue
+            if (frame.time <= lastFrame) continue
+            lastFrame = frame.time
+            val match = withContext(Dispatchers.IO) {
+                try {
+                    KnownFaces.match(KnownFaces.embedding(ctx, frame), people)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (!Assistant.faceCameraVisible || Store.currentUser?.id != profile ||
+                System.currentTimeMillis() - frame.time >= 4_000) continue
+            tracker.observe(match, Assistant.canAnnounceFace())?.let { Tts.speak("$it is in front of you.") }
+        }
+    }
     val onlineMailbox = Mailbox.active?.takeIf { it.profile == Store.currentUser?.id }
     val onlineIndexFlow = remember(onlineMailbox?.scope) {
         onlineMailbox?.let { Mailbox.db.mailbox().observeIndex(it.scope) } ?: kotlinx.coroutines.flow.flowOf(null)
@@ -313,6 +343,7 @@ fun VisionScreen(onSettings: () -> Unit = {}, enrollingName: String? = null, onE
             if (Assistant.sceneRequestRunning) {
                 TextButton(onClick = { Assistant.cancelScene(ctx) }) { Text("Cancel scene description", color = VC.orange) }
             } else if (Assistant.canReplayScene) {
+                if (Assistant.mode.isNotEmpty()) Text(Assistant.mode, color = VC.dim, fontSize = 12.sp)
                 TextButton(onClick = { Assistant.replayScene() }, enabled = !Assistant.voiceBusy && Assistant.sosCountdown == 0) {
                     Text("Replay scene description", color = VC.orange)
                 }

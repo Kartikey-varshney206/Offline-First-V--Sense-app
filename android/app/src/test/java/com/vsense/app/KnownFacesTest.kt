@@ -28,4 +28,28 @@ class KnownFacesTest {
     @Test fun closeCandidatesAreReportedAsUnknown() {
         assertNull(KnownFaces.match(query, listOf(person("Alex", .9f, .83f), person("Sam", .9f, .79f))))
     }
+
+    @Test fun automaticAnnouncementWaitsForConfirmationAndDoesNotRepeatUntilThePersonLeaves() {
+        val tracker = KnownFaceAnnouncements()
+        assertNull(tracker.observe("Kartikey", true))
+        assertNull(tracker.observe("Kartikey", false))
+        assertEquals("Kartikey", tracker.observe("Kartikey", true))
+        assertNull(tracker.observe("Kartikey", true))
+        assertNull(tracker.observe(null, true))
+        assertNull(tracker.observe("Kartikey", true))
+        assertNull(tracker.observe("Kartikey", true))
+        repeat(3) { assertNull(tracker.observe(null, true)) }
+        assertNull(tracker.observe("Kartikey", true))
+        assertEquals("Kartikey", tracker.observe("Kartikey", true))
+    }
+
+    @Test fun automaticAnnouncementIgnoresAOneFrameIdentitySwitch() {
+        val tracker = KnownFaceAnnouncements()
+        assertNull(tracker.observe("Alex", true))
+        assertEquals("Alex", tracker.observe("Alex", true))
+        assertNull(tracker.observe("Sam", true))
+        assertNull(tracker.observe("Alex", true))
+        assertNull(tracker.observe("Sam", true))
+        assertEquals("Sam", tracker.observe("Sam", true))
+    }
 }

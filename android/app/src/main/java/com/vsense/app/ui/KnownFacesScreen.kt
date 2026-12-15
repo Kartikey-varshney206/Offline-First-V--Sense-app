@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.vsense.app.Assistant
 import com.vsense.app.FrameKeeper
 import com.vsense.app.KnownFaces
+import com.vsense.app.ProfilePrefs
 import com.vsense.app.Store
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,10 @@ internal fun KnownFacesScreen(profile: String, onCapture: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Known faces", style = MaterialTheme.typography.headlineSmall)
         Dim("Names and encrypted face templates stay on this phone. From the camera, say “Who is in front of me?” or tap Recognize a face.")
+        SwitchRow("Announce known faces automatically", ProfilePrefs.announceKnownFaces) {
+            ProfilePrefs.announceKnownFaces = it
+            ProfilePrefs.save()
+        }
         OutlinedTextField(name, { name = it.take(50) }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Name to announce") })
         SwitchRow("This person agrees to be enrolled on this phone", consent) { consent = it }

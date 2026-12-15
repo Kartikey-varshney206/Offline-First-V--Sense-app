@@ -177,15 +177,17 @@ class RadioMesh:
                     continue
                 result = self.storage.conn.execute("SELECT status, result, source FROM received_scenes WHERE id=?",
                                                    (str(uuid.UUID(row["id"])),)).fetchone()
-                if result is None or result["status"] != "READY":
+                if result is not None and result["status"] != "READY":
                     continue
-                wire = row["reply"]
-                if not wire:
+                wire = row["reply"] if result is not None else None
+                if wire is None:
+                    text, source = ("The Hub no longer has this scene. Please ask for a new description.", "LOCAL_HUB") if result is None else (
+                        self.received.open(result["result"]), result["source"])
                     wire = encrypt_reply(reply_id, row["recipient"], row["expires"],
                                          decode(self.storage.protector.reveal(row["reply_key"])),
-                                         {"request": row["id"], "text": self.received.open(result["result"]),
-                                          "source": result["source"]})
-                    self.storage.conn.execute("UPDATE mesh_requests SET reply=? WHERE id=?", (wire, row["id"]))
+                                         {"request": row["id"], "text": text, "source": source})
+                    if result is not None:
+                        self.storage.conn.execute("UPDATE mesh_requests SET reply=? WHERE id=?", (wire, row["id"]))
                 replies.append({"jwe": wire, "hops": 0})
                 if len(replies) >= 4:
                     break

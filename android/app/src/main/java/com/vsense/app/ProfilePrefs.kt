@@ -14,6 +14,7 @@ object ProfilePrefs {
     var hourlySummary by mutableStateOf(false)
     var aiSummary by mutableStateOf(false)
     var spatialAudio by mutableStateOf(true)
+    var announceKnownFaces by mutableStateOf(true)
     private var id = ""
     private val prefs get() = Store.appContext.getSharedPreferences("profile_choices", 0)
     fun load(userId: String) {
@@ -26,6 +27,7 @@ object ProfilePrefs {
         hourlySummary = prefs.getBoolean("$id:hourly", false)
         aiSummary = prefs.getBoolean("$id:aiSummary", false)
         spatialAudio = prefs.getBoolean("$id:audio", true)
+        announceKnownFaces = prefs.getBoolean("$id:announceKnownFaces", true)
         Store.shareFrameOnSos = prefs.getBoolean("$id:sosFrame", false)
     }
     fun save() {
@@ -34,6 +36,7 @@ object ProfilePrefs {
             .putBoolean("$id:networkSpeech", allowNetworkSpeech).putBoolean("$id:activity", trackActivity)
             .putBoolean("$id:location15", autoLocation).putBoolean("$id:hourly", hourlySummary)
             .putBoolean("$id:aiSummary", aiSummary).putBoolean("$id:audio", spatialAudio)
+            .putBoolean("$id:announceKnownFaces", announceKnownFaces)
             .putBoolean("$id:sosFrame", Store.shareFrameOnSos).apply()
     }
     fun stopSharing() { autoLocation = false; hourlySummary = false; aiSummary = false; save() }

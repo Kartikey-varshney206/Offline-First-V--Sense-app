@@ -26,6 +26,8 @@ from radio_mesh import RadioMesh
 
 ROOT = Path(__file__).resolve().parent
 BUILTIN = ROOT.parent / 'android/app/src/main/assets/yolov8n.tflite'
+GROQ_ORIGIN = 'https://api.groq.com/openai/v1'
+ONLINE_FALLBACK_TIMEOUT = 8.
 
 
 class Login(BaseModel):
@@ -181,19 +183,22 @@ class Hub:
             raise ValueError('This task requires an image.')
         allow = self.storage.get('policy') == 'AUTO' and not body.offline_only
         models = [m for m in self.storage.models() if m['active'] and m['status'] == 'READY' and body.task in m['tasks'] and (m['provider'] == 'local' or allow)]
+        nvidia = next((m for m in models if m['provider'] == 'nvidia' and (data is None or m['accepts_images'])), None)
+        groq = next((m for m in models if m['base_url'] == GROQ_ORIGIN
+                     and (data is None or m['accepts_images'])), None)
         if received_id:
-            models = [m for m in models if m['provider'] in {'local', 'nvidia'} and m['runtime'] != 'tflite_yolo']
-        if received_id and body.task in {'scene_description', 'ocr', 'vqa'}:
-            # A radio request can opt into cloud processing even while its phone is offline.
-            nvidia = next((m for m in models if m['provider'] == 'nvidia'), None)
-            local = next((m for m in models if m['provider'] == 'local'), None)
-            models = [m for m in (nvidia, local) if m is not None]
-        elif body.task == 'scene_description':
-            # A vision-language model can describe context. YOLO can only list objects.
-            models.sort(key=lambda m: (m['runtime'] == 'tflite_yolo', m['provider'] != 'nvidia'))
+            local = next((m for m in models if m['provider'] == 'local' and m['runtime'] != 'tflite_yolo'), None)
+            models = [m for m in (nvidia, groq, local) if m is not None]
+        else:
+            preferred = [m for m in (nvidia, groq) if m is not None]
+            remaining = [m for m in models if m not in preferred]
+            if body.task == 'scene_description':
+                # Try vision-language models before the detection-only summary.
+                remaining.sort(key=lambda m: m['runtime'] == 'tflite_yolo')
+            models = preferred + remaining
         errors = []
         result = None
-        for model in models[:2]:
+        for model in models[:(3 if nvidia and groq else 2)]:
             if time.monotonic() - started > 18:
                 break
             try:
@@ -201,7 +206,9 @@ class Hub:
                     break
                 # Re-read policy immediately before dispatch, not just at queue time.
                 allow_now = self.storage.get('policy') == 'AUTO' and not body.offline_only
-                result = self.executors.run(model, body.task, body.prompt, data, self.storage.credential(model.get('credential_id')), allow_now)
+                timing = {'read_timeout': ONLINE_FALLBACK_TIMEOUT} if groq and model in (nvidia, groq) else {}
+                result = self.executors.run(model, body.task, body.prompt, data,
+                                            self.storage.credential(model.get('credential_id')), allow_now, **timing)
                 break
             except Exception as exc:
                 errors.append(self.safe_error(exc))

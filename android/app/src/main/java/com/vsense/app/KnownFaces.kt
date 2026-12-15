@@ -191,3 +191,28 @@ internal object KnownFaces {
         return FloatArray(DIMENSIONS) { embedding[it] / norm }
     }
 }
+
+internal class KnownFaceAnnouncements {
+    private var candidate: String? = null
+    private var consecutive = 0
+    private var absent = 0
+    private var announced: String? = null
+
+    fun observe(name: String?, canSpeak: Boolean): String? {
+        if (name == null) {
+            candidate = null
+            consecutive = 0
+            if (++absent >= 3) announced = null
+            return null
+        }
+        absent = 0
+        if (candidate != name) {
+            candidate = name
+            consecutive = 0
+        }
+        if (consecutive < 2) consecutive++
+        if (!canSpeak || consecutive < 2 || announced == name) return null
+        announced = name
+        return name
+    }
+}

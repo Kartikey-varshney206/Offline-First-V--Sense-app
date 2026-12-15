@@ -6,12 +6,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vsense.app.*
@@ -101,7 +104,11 @@ fun ProfileOptions(startServices: Boolean = true) {
             Store.save()
             if (startServices && Assistant.wakeOn) { Assistant.setWake(ctx, false); Assistant.setWake(ctx, true) }
         }
-        Dim("When enabled, the paired Hub may send one recent camera image to its configured online provider when you request vision assistance. Network speech has its own setting. Offline-only still allows a paired local Hub.")
+        Dim("When enabled, a requested camera image can go to NVIDIA or Groq from this phone, or to an online AI provider through the paired Hub. Network speech has its own setting. Offline-only uses local Hub processing.")
+        Store.currentUser?.takeIf { it.role == Role.BLIND && startServices }?.let { profile ->
+            PhoneVisionSettings("NVIDIA", profile.id, Store.phoneNvidiaKey(profile.id)) { Store.savePhoneNvidiaKey(profile.id, it) }
+            PhoneVisionSettings("Groq", profile.id, Store.phoneGroqKey(), Store::savePhoneGroqKey)
+        }
         Gap(14); Text("Activity and sharing", fontSize = 25.sp, fontWeight = FontWeight.Light)
         SwitchRow("Continuously observe GPS walking/movement speed on this phone", ProfilePrefs.trackActivity) {
             ProfilePrefs.trackActivity = it; if (!it) { ProfilePrefs.hourlySummary = false; ProfilePrefs.aiSummary = false }; persistAndSync()
@@ -119,6 +126,41 @@ fun ProfileOptions(startServices: Boolean = true) {
             ProfilePrefs.trackActivity = false; ProfilePrefs.stopSharing(); ActivityService.stop(ctx)
         }
     }
+}
+
+@Composable
+private fun PhoneVisionSettings(provider: String, profile: String, existingKey: String?, saveKey: (String?) -> Boolean) {
+    var saved by remember(profile) { mutableStateOf(!existingKey.isNullOrBlank()) }
+    var editing by remember(profile) { mutableStateOf(false) }
+    var key by remember(profile) { mutableStateOf("") }
+    var status by remember(profile) { mutableStateOf("") }
+    Text("$provider on this phone", fontSize = 20.sp, fontWeight = FontWeight.Light)
+    if (provider == "Groq") Dim("Online scene descriptions use ${AiClient.GROQ_VISION_MODEL} when NVIDIA is unavailable. The Groq key applies to this phone.")
+    if (saved) Dim("$provider key saved.")
+    if (editing) {
+        OutlinedTextField(key, { key = it.take(512) }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("$provider API key") }, visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+        GhostButton("Save $provider key") {
+            val value = key.trim()
+            if (value.length !in 12..512 || value.any { it !in '!'..'~' }) {
+                status = "Enter a valid $provider API key without spaces."
+            } else if (saveKey(value)) {
+                key = ""
+                saved = true
+                editing = false
+                status = "$provider key saved on this phone."
+            } else status = "The phone could not save the key."
+        }
+        TextButton(onClick = { editing = false; key = "" }) { Text("Cancel") }
+    } else {
+        GhostButton(if (saved) "Change $provider key" else "Add $provider key") { editing = true; status = "" }
+        if (saved) TextButton(onClick = {
+            if (saveKey(null)) { saved = false; status = "$provider key removed." }
+            else status = "The phone could not remove the key."
+        }) { Text("Remove $provider key") }
+    }
+    if (status.isNotEmpty()) Text(status)
 }
 
 @Composable

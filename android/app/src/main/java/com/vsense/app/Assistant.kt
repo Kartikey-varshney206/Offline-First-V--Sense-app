@@ -50,6 +50,8 @@ object Assistant {
     private var recognitionSession = 0L
     private fun parser() = IntentParser(Store.wakeWords)
     fun say(text: String) { reply = text; Tts.speak(text) }
+    internal fun canAnnounceFace() = faceCameraVisible && !voiceBusy && !checkingFace && !dictatingGuardian &&
+        sosCountdown == 0 && sos?.isActive != true && !Tts.isSpeaking()
     private fun recognizer(ctx: Context) = stt ?: Stt(ctx.applicationContext).also { stt = it }
     internal fun replaceCommandSpeechForTest(speech: CommandSpeech?) {
         recognitionSession++; stt?.stop(); stt = speech
@@ -365,11 +367,8 @@ object Assistant {
                     while (voiceBusy || Tts.isSpeaking() || sosCountdown > 0) delay(300)
                     if (RadioPackets.pending(profile)?.id != request.id || Store.currentUser?.id != profile) break
                     RadioPackets.forget(profile)
-                    mode = Where.HUB.name
-                    val answer = if (request.task == "ocr") result.text else PromptPolicy.concise(result.text, PromptPolicy.SCENE_WORD_LIMIT)
-                    lastSceneAnswer = answer
-                    canReplayScene = true
-                    say(answer)
+                    finishScene(request.task, result.text,
+                        if (result.source == "CLOUD_VIA_HUB") "Online AI via Hub" else "Local Hub via radio")
                     if (wakeOn) wakeLoop(ctx)
                     break
                 }
@@ -385,6 +384,14 @@ object Assistant {
     fun replayScene() {
         if (Store.currentUser?.role != Role.BLIND || voiceBusy || sosCountdown > 0) return
         lastSceneAnswer?.let(::say)
+    }
+
+    private fun finishScene(task: String, text: String, source: String) {
+        val answer = if (task == "ocr") text else PromptPolicy.concise(text, PromptPolicy.SCENE_WORD_LIMIT)
+        mode = source
+        lastSceneAnswer = answer
+        canReplayScene = true
+        say(answer)
     }
 
     fun recognizeFace(ctx: Context) {
@@ -432,10 +439,26 @@ object Assistant {
             return
         }
         val jpeg = frame?.sceneJpeg
-        reply = "Preparing a Wi-Fi Direct request…"
+        reply = "Preparing the request…"
         sceneRequestRunning = true
         val offlineOnly = Store.offlineOnly
         inference = scope.launch {
+            val direct = if (!offlineOnly) withContext(Dispatchers.IO) {
+                AiClient.askDirect(ctx, user.id, slot, prompt, jpeg)
+            } else null
+            ensureActive()
+            if (Store.currentUser?.id != user.id) return@launch
+            if (direct?.result?.ok == true && !Store.offlineOnly) {
+                while (sosCountdown > 0 || sos?.isActive == true) delay(200)
+                if (Store.currentUser?.id != user.id) return@launch
+                if (!Store.offlineOnly) {
+                    sceneRequestRunning = false
+                    finishScene(slot, direct.result.text, "${direct.provider} directly from phone")
+                    if (wakeOn) wakeLoop(ctx)
+                    return@launch
+                }
+            }
+            reply = if (direct != null) "Online AI couldn't reply. Trying the Hub by radio…" else "Preparing a Wi-Fi Direct request…"
             val problem = when {
                 RadioPackets.enrollment(user.id) == null -> "Set up your Hub once in Radio files."
                 RadioPackets.preferredRelay(user.id) == null -> "Choose your nearby relay once in Radio files."
@@ -447,6 +470,7 @@ object Assistant {
                 say(problem)
             } else {
                 val result = withContext(Dispatchers.IO) {
+                    ensureActive()
                     runCatching { RadioPackets.createScene(user.id, jpeg, prompt, offlineOnly || Store.offlineOnly, slot) }
                 }
                 if (Store.currentUser?.id != user.id) return@launch

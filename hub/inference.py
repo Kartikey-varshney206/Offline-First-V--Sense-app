@@ -128,7 +128,8 @@ class Executors:
                 self.local[key] = YoloExecutor(model['file_path'])
             return self.local[key]
 
-    def run(self, model, task: str, prompt: str, data: bytes | None, key: str, allow_cloud: bool) -> dict:
+    def run(self, model, task: str, prompt: str, data: bytes | None, key: str, allow_cloud: bool,
+            *, read_timeout: float = 15.) -> dict:
         if model['runtime'] == 'tflite_yolo':
             if task not in LOCAL_TASKS or data is None:
                 raise ValueError('Local YOLO requires an image and supports detection / detection-only scene summaries, not OCR/VQA/chat.')
@@ -168,7 +169,7 @@ class Executors:
             if model['provider'] == 'nvidia' and model['name'] == 'nvidia/nemotron-3.5-super-vl-120b-a12b':
                 body['chat_template_kwargs'] = {'enable_thinking': False}
             path = '/chat/completions'
-        with httpx.Client(timeout=httpx.Timeout(15., connect=5.), follow_redirects=False, trust_env=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(read_timeout, connect=5.), follow_redirects=False, trust_env=False) as client:
             with client.stream('POST', base + path, json=body, headers={'Authorization': 'Bearer ' + key}) as response:
                 payload = bytearray()
                 for chunk in response.iter_bytes():
@@ -214,7 +215,7 @@ class Executors:
                 raise ValueError('Install the local vision model in Ollama before testing.')
             prompts = [request['prompt']]
             if task == 'scene_description':
-                prompts.append('Describe this image in a short paragraph. Include the most visible objects and where they are.')
+                prompts.append('Describe this image.')
             for candidate in dict.fromkeys(prompts):
                 response = client.post('/api/generate', json={**request, 'prompt': candidate})
                 response.raise_for_status()

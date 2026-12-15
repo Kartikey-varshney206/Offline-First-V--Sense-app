@@ -17,8 +17,8 @@ android {
         applicationId = "com.vsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.8.0-face-pilot"
+        versionCode = 13
+        versionName = "0.9.2-online-groq-pilot"
         buildConfigField("String", "GUARDIAN_MAILBOX_URL", "\"$guardianMailboxUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

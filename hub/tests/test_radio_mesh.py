@@ -88,6 +88,14 @@ def test_routerless_round_trip_and_access_controls(setup):
     assert response == {"request": request, "text": "A blue shape is visible.", "source": "LOCAL_HUB"}
     assert admin.post("/radio/exchange", headers=headers, json={"seen": [info["id"]]}).json() == {"packets": []}
 
+    assert admin.delete(f"/admin/received/{files[0]['id']}").status_code == 200
+    unavailable, = admin.post("/radio/exchange", headers=headers, json={"packets": [relay_b]}).json()["packets"]
+    (aad, _, nonce, ciphertext, tag), _ = header(unavailable["jwe"])
+    response = json.loads(AESGCM(reply_key).decrypt(decode(nonce), decode(ciphertext) + decode(tag), aad.encode()))
+    assert response == {"request": request, "text": "The Hub no longer has this scene. Please ask for a new description.",
+                        "source": "LOCAL_HUB"}
+    assert admin.get("/admin/received").json() == []
+
     owner, = hub.storage.devices()
     assert admin.delete(f"/admin/devices/{owner['id']}").status_code == 200
     assert admin.get("/admin/received").json() == []
@@ -114,29 +122,33 @@ def test_setup_code_pairs_https_and_carries_a_text_request(setup):
     assert device.get("/api/v1/capabilities").status_code == 401
 
 
-@pytest.mark.parametrize("task,offline_only,nvidia_fails,providers", [
-    ("scene_description", False, False, ["nvidia"]),
-    ("vqa", False, True, ["nvidia", "local"]),
-    ("ocr", True, False, ["local"]),
+@pytest.mark.parametrize("task,offline_only,failures,providers", [
+    ("scene_description", False, set(), ["nvidia"]),
+    ("vqa", False, {"nvidia"}, ["nvidia", "custom"]),
+    ("vqa", False, {"nvidia", "custom"}, ["nvidia", "custom", "local"]),
+    ("ocr", True, set(), ["local"]),
 ])
-def test_radio_vision_prefers_nvidia_and_keeps_local_fallback(setup, monkeypatch, task, offline_only, nvidia_fails, providers):
+def test_radio_vision_provider_order(setup, monkeypatch, task, offline_only, failures, providers):
     admin, _, hub = setup
     local = hub.create_model(ModelCreate(name="moondream:latest", provider="local", runtime="ollama_vision", tasks=[task]))
     nvidia = cloud_model(hub, tasks=[task], provider="nvidia", base="https://integrate.api.nvidia.com/v1",
                          runtime="openai_chat", images=True)
-    for model in (local, nvidia):
+    groq = cloud_model(hub, tasks=[task], provider="custom", base="https://api.groq.com/openai/v1",
+                       runtime="openai_chat", images=True)
+    for model in (local, nvidia, groq):
         model.update(status="READY", active=True)
         hub.storage.put_model(model)
     admin.put("/admin/policy", json={"policy": "AUTO"}).raise_for_status()
     calls = []
 
-    def run(model, requested_task, _prompt, image, _key, allow_cloud):
+    def run(model, requested_task, _prompt, image, _key, allow_cloud, **timing):
         assert requested_task == task and image == blue_image()
         assert allow_cloud is not offline_only
         calls.append(model["provider"])
-        if nvidia_fails and model["provider"] == "nvidia":
+        assert timing == ({"read_timeout": 8.} if model["id"] in (nvidia["id"], groq["id"]) else {})
+        if model["provider"] in failures:
             raise OSError("Simulated provider outage")
-        source = "CLOUD_VIA_HUB" if model["provider"] == "nvidia" else "LOCAL_HUB"
+        source = "LOCAL_HUB" if model["provider"] == "local" else "CLOUD_VIA_HUB"
         return {"ok": True, "text": "A blue image.", "source": source}
 
     monkeypatch.setattr(hub.executors, "run", run)
