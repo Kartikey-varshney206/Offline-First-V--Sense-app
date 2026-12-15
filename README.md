@@ -19,3 +19,7 @@ V-Sense is a native Android assistant for blind and low-vision people. The Andro
 - [Online Guardian pilot](docs/guardian-pilot.md) covers account registration, consent and SOS. The [Guardian pilot evidence](docs/evidence/2026-12-13-guardian-pilot.md) records the device tests and timing.
 
 For source builds, see the [Android build](android/README.md), [Hub setup](hub/README.md), and [Guardian mailbox setup](backend/README.md). The APK is a side-by-side pilot build. Use the device acceptance checklist before relying on a new phone or network.
+
+## License
+
+V-Sense source is released under the [GNU Affero General Public License v3.0](LICENSE). Bundled assets and dependencies retain their upstream terms. See [third-party notices](THIRD_PARTY_NOTICES.md) for the detector, speech assets, and links to their sources.
