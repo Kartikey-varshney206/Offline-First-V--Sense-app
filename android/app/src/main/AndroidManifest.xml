@@ -45,7 +45,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/ic_dialog_info"
+        android:icon="@mipmap/vsense_launcher"
+        android:roundIcon="@mipmap/vsense_launcher"
         android:label="V-Sense"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
