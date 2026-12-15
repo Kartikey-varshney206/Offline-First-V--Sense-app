@@ -1,4 +1,18 @@
-# Windows Wi-Fi Direct helper (local, manual, opt-in)
+# Routerless Scene Files
+
+The supported scene pilot starts with Android Wi-Fi Direct. A volunteer Android phone can carry the encrypted request across disconnected encounters. Each subsequent phone-to-phone encounter can use Wi-Fi Direct or paired Bluetooth. A volunteer exchanges with this Windows Hub over paired Bluetooth. The reply can travel back through a different willing relay in range.
+
+1. Start the Hub. In the browser on the laptop, open [Received Files](http://127.0.0.1:8765/#received). Create a private **Hub setup code** and paste it under **Radio files** on the sender. The code carries the radio enrollment and, when the Hub is listening on a private address, the HTTPS address and certificate pin.
+2. Start the local vision model and activate the verified model in the dashboard. Offline-only uses the local NVIDIA GPU runtime. NVIDIA hosted inference is available only when both policies allow online processing and the Hub has internet access.
+3. Install the Windows radio dependencies with `python -m pip install -r hub/radio/requirements-windows.txt`. Then start `python hub/radio/mesh_bluetooth.py` using the same account and state directory as the Hub. Pair the laptop with the volunteer phone in system Bluetooth settings.
+4. On the Guardian phone, open **Radio files → Turn on relay** and choose **Use [laptop] as Hub** after system Bluetooth pairing. On the sender, open **Radio files → Find my relay phone** and choose the Guardian phone once. Confirm Android's Wi-Fi Direct invitation if it appears, then return to the camera.
+5. Say **Describe the scene** from the camera. With validated internet, the sender first tries its paired Hub over HTTPS unless **Prefer Wi-Fi Direct even when online** is enabled. When the direct request is unavailable, the sender queues an encrypted request and exchanges it with the saved phone over Wi-Fi Direct. The relay uploads and collects replies automatically over paired Bluetooth. The sender reads the answer when it returns. Say **Replay description** to hear it again.
+
+The Android radio notification keeps the explicitly enabled relay running while the app is in the background. Force-stopping the app or restarting the phone requires opening V-Sense again. Android may ask for Wi-Fi Direct approval when a group is first formed or re-created. Both directions expire after two hours and allow six radio hops. Each phone holds at most 24 files and retains only sealed packets while carrying. Canceling an originating request removes its local copy and reply key. Copies already carried or accepted by the Hub can remain until their retention limit or Hub deletion. The Hub bridge connects to its website service over Windows loopback.
+
+Between locations, the radio setup remains valid for the same Hub and paired devices. If the laptop's HTTPS address changes, use the **Hub address** field in Android **Settings → Preferences**. If the laptop's certificate changes, create a fresh Hub setup code. For the separate online Guardian mailbox, **Show mailbox setup code** in Received Files pre-fills its address and certificate. The Guardian's own sign-in credentials are entered locally.
+
+## Earlier Windows Wi-Fi Direct diagnostics
 
 This directory contains the Windows-only radio helper for the V-Sense laptop Hub. It is intentionally separate from Android, dashboard, and backend code. It does not register a service, install an SDK, alter system networking, or start advertising during diagnostics or tests.
 
@@ -38,7 +52,7 @@ The launcher prints the publisher-accepted SSID and temporary passphrase once to
 
 ## What the helper does not do
 
-This helper does **not** enable Internet Connection Sharing, network bridging, Windows Mobile Hotspot, Hosted Network, firewall rules, routes, adapters, or existing user connections. It does not pair a phone. It does not start a service or scheduled task. Bluetooth remains pending and is not implemented. No images or image transport is promised by this helper.
+This helper does **not** enable Internet Connection Sharing, network bridging, Windows Mobile Hotspot, Hosted Network, firewall rules, routes, adapters, or existing user connections. It does not pair a phone. It does not start a service or scheduled task. The Bluetooth scene bridge above uses a separate service and protocol.
 
 `HostedNetworkSupported/No` (or an adapter/driver field commonly described as `hostednetworkNo`) is not used as a verdict about WinRT `WiFiDirectAdvertisementPublisher`. The diagnostics independently load and construct the WinRT publisher projection and report exactly which types and construction steps were observed.
 

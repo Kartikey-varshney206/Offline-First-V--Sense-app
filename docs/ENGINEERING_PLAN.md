@@ -23,14 +23,14 @@ Use the existing Hub task IDs `scene_description`, `vqa`, `ocr`, `general_chat` 
 
 ### Phase 2 routing contract
 
-| Available paths | AI result | Guardian delivery |
-| --- | --- | --- |
-| Paired Hub and online provider ready | Online vision-language response | HTTPS mailbox when reachable |
-| WAN unavailable, paired Hub reachable | Validated local Hub model or labelled detection summary | Authorized direct Nearby route when available or durable queue |
-| Hub unreachable, phone internet available | Labelled phone detection summary | HTTPS mailbox when reachable |
-| Neither internet nor Hub reachable | Phone YOLO and available local speech | Authorized direct Nearby route when available or durable queue |
+| Scene request condition | Scene route and result |
+| --- | --- |
+| Offline-only is enabled, the phone has no validated internet, or radio delivery is selected | Hold an encrypted image for an Android Wi-Fi Direct handoff. Volunteer relays can move it over Wi-Fi Direct or paired Bluetooth. The Windows Hub accepts it over Bluetooth. |
+| The Hub receives the image | Store it in Received Files and queue local GPU vision. The Hub may use the NVIDIA hosted model when the originating phone and the Hub both allow online processing. |
+| No relay is available or the Hub is offline | Keep the encrypted file for the next encounter until its two-hour radio expiry. Repeat the radio exchange to collect the authenticated description after processing. |
+| Online scene mode is selected and the phone has validated internet | Use the paired online inference path. |
 
-Guardian dispatch checks the mailbox independently in all cases. When an AI request fails in flight, use any compatible fallback within the original deadline and ignore late responses. Offline-only is an explicit phone and Hub policy that permits authorized LAN inference and blocks provider requests, provider DNS and remote speech. Browser-admin access, phone pairing, and Guardian consent each have their own credentials and revocation paths.
+The [radio pilot runbook](../hub/radio/README.md) describes enrollment, carry consent, radio boundaries and the physical acceptance test. YOLO remains available for live detection in the camera. Guardian mailbox delivery uses its own queue and credentials. Routerless Guardian SOS and its recipient receipt tests remain a separate milestone.
 
 ## Documentation to create with the code
 
